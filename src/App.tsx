@@ -21,6 +21,9 @@ import { CheckoutPage } from './pages/CheckoutPage';
 import { OrderConfirmationPage } from './pages/OrderConfirmationPage';
 import { CustomerAccountPage } from './pages/CustomerAccountPage';
 import { OrderTrackingPage } from './pages/OrderTrackingPage';
+import { CategoriesPage } from './pages/CategoriesPage';
+import { WishlistPage } from './pages/WishlistPage';
+import { RecentlyViewedPage } from './pages/RecentlyViewedPage';
 import { VendorRegisterPage } from './pages/VendorRegisterPage';
 import { VendorDashboardPage } from './pages/VendorDashboardPage';
 import { CustomerRegisterPage } from './pages/CustomerRegisterPage';
@@ -96,10 +99,13 @@ export default function App() {
               <Route path="/shops" element={<ShopsPage />} />
               <Route path="/shop/:id" element={<ShopDetailPage />} />
               <Route path="/shops/:id" element={<ShopDetailPage />} />
+              <Route path="/categories" element={<CategoriesPage />} />
               <Route path="/collections" element={<CollectionsPage />} />
               <Route path="/products" element={<CollectionsPage />} />
               <Route path="/shop" element={<CollectionsPage />} />
               <Route path="/product/:productId" element={<ProductDetailPage />} />
+              <Route path="/wishlist" element={<WishlistPage />} />
+              <Route path="/recently-viewed" element={<RecentlyViewedPage />} />
 
               {/* Vendor Multi-Vendor Experience */}
               <Route path="/vendor/register" element={<VendorRegisterPage />} />

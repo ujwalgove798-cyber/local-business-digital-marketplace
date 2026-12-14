@@ -1,60 +1,88 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useStore } from '../context/StoreContext';
-import { 
-  Appointment, 
-  Product, 
-  GalleryItem, 
-  StoreSettings, 
-  Order, 
-  OrderStatus, 
-  PaymentStatus, 
-  Coupon,
-  ProductSize
+import {
+  Appointment,
+  StoreSettings,
+  Order,
+  OrderStatus,
+  ProductSize,
+  ProductAvailability,
+  MarketplaceCategory,
+  MarketplaceReport,
+  GalleryItem,
 } from '../types';
-import { 
-  Users, 
-  Calendar, 
-  Clock, 
-  CheckCircle2, 
-  XCircle, 
-  AlertCircle, 
-  Search, 
-  Filter, 
-  Edit3, 
-  Trash2, 
-  Plus, 
-  LogOut, 
-  Layers, 
-  Settings as SettingsIcon, 
-  Image as ImageIcon, 
-  RefreshCw, 
-  ChevronRight, 
-  Eye, 
-  Check, 
+import {
+  Users,
+  Calendar,
+  Clock,
+  CheckCircle2,
+  Search,
+  Edit3,
+  Trash2,
+  Plus,
+  LogOut,
+  Layers,
+  Settings as SettingsIcon,
+  Image as ImageIcon,
+  RefreshCw,
+  Eye,
+  Check,
   X,
   Phone,
-  MessageCircle,
   Sparkles,
   ExternalLink,
   Database,
   Copy,
   ShoppingBag,
-  Tag,
   Truck,
-  CreditCard,
   MapPin,
-  Package,
-  TrendingUp,
   Percent,
   Store,
-  Star
+  Star,
+  Flag,
+  FolderTree,
+  UserCheck,
+  ShieldAlert,
+  Upload,
+  AlertCircle,
 } from 'lucide-react';
-import { 
-  SUPABASE_PROJECT_ID, 
-  SUPABASE_URL, 
-  SUPABASE_SCHEMA_SQL 
+import {
+  SUPABASE_PROJECT_ID,
+  SUPABASE_URL,
+  SUPABASE_SCHEMA_SQL,
+  uploadImageToSupabaseStorage,
 } from '../lib/supabase';
+import { DashboardSidebar, SidebarItem } from '../components/marketplace/DashboardSidebar';
+import { Button } from '../components/common/Button';
+import { Input, Textarea } from '../components/common/Input';
+import { Modal } from '../components/common/Modal';
+import { ConfirmDialog } from '../components/common/ConfirmDialog';
+import { StatusBadge } from '../components/common/StatusBadge';
+import { ImageWithFallback } from '../components/common/ImageWithFallback';
+import { EmptyState } from '../components/common/EmptyState';
+import {
+  validateRequiredText,
+  validateEmail,
+  validatePhone,
+  readImageFileAsDataUrl,
+} from '../utils/marketplaceHelpers';
+
+type AdminTab =
+  | 'overview'
+  | 'customers'
+  | 'vendorApplications'
+  | 'shops'
+  | 'products'
+  | 'categories'
+  | 'reviews'
+  | 'reports'
+  | 'orders'
+  | 'appointments'
+  | 'coupons'
+  | 'gallery'
+  | 'settings'
+  | 'database';
 
 const ALL_ORDER_STATUSES: OrderStatus[] = [
   'Order Placed',
@@ -64,25 +92,32 @@ const ALL_ORDER_STATUSES: OrderStatus[] = [
   'Shipped',
   'Out for Delivery',
   'Delivered',
-  'Cancelled'
+  'Cancelled',
+];
+
+const AVAILABILITY_OPTIONS: ProductAvailability[] = [
+  'Available',
+  'Out of Stock',
+  'Temporarily Unavailable',
 ];
 
 export const AdminDashboardPage: React.FC = () => {
   const navigate = useNavigate();
-  const { 
-    adminUser, 
-    logoutAdmin, 
-    appointments, 
-    updateAppointmentStatus, 
+  const {
+    adminUser,
+    logoutAdmin,
+    updateAdminProfile,
+    appointments,
+    updateAppointmentStatus,
     rescheduleAppointment,
-    settings, 
-    updateSettings, 
-    products, 
-    addProduct, 
-    updateProduct, 
-    deleteProduct, 
+    settings,
+    updateSettings,
+    products,
+    addProduct,
+    deleteProduct,
     toggleProductActive,
     updateProductStock,
+    updateProductAvailability,
     orders,
     updateOrderStatus,
     updateOrderPaymentStatus,
@@ -90,58 +125,118 @@ export const AdminDashboardPage: React.FC = () => {
     createCoupon,
     toggleCouponActive,
     deleteCoupon,
-    gallery, 
-    addGalleryItem, 
+    gallery,
+    addGalleryItem,
     deleteGalleryItem,
     resetToDefaults,
     addToast,
-    supabaseStatus,
-    refreshFromSupabase,
-
-    // Marketplace Multi-Vendor
     shops,
     vendorApplications,
     reviews,
+    categories,
+    addCategory,
+    updateCategory,
+    deleteCategory,
+    reports,
+    updateReportStatus,
+    userProfiles,
+    toggleUserAccountStatus,
     approveVendorApplication,
     rejectVendorApplication,
     toggleShopStatus,
     toggleShopFeatured,
-    moderateReview
+    moderateReview,
+    deleteReview,
+    supabaseStatus,
+    isLoadingData,
+    lastSyncError,
+    refreshFromSupabase,
   } = useStore();
 
-  // Route protection
-  React.useEffect(() => {
+  useEffect(() => {
     if (!adminUser) {
       navigate('/admin/login');
     }
   }, [adminUser, navigate]);
 
-  // Tab State
-  const [activeTab, setActiveTab] = useState<
-    'overview' | 'vendorApplications' | 'shops' | 'reviews' | 'orders' | 'appointments' | 'products' | 'coupons' | 'store' | 'gallery' | 'database'
-  >('overview');
-
+  const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [copiedSql, setCopiedSql] = useState(false);
-  const [isRefreshingDb, setIsRefreshingDb] = useState(false);
+
+  // ConfirmDialog state
+  const [confirmState, setConfirmState] = useState<{
+    isOpen: boolean;
+    title: string;
+    description: string;
+    confirmLabel?: string;
+    onConfirm: () => void;
+  }>({
+    isOpen: false,
+    title: '',
+    description: '',
+    onConfirm: () => {},
+  });
+
+  // Customers filter
+  const [customerSearch, setCustomerSearch] = useState('');
 
   // Vendor Applications State
   const [vendorSearch, setVendorSearch] = useState('');
-  const [vendorStatusFilter, setVendorStatusFilter] = useState<'all' | 'pending' | 'approved' | 'rejected'>('all');
+  const [vendorStatusFilter, setVendorStatusFilter] = useState<
+    'all' | 'pending' | 'approved' | 'rejected'
+  >('all');
   const [rejectModalAppId, setRejectModalAppId] = useState<string | null>(null);
   const [rejectReasonInput, setRejectReasonInput] = useState('');
 
   // Shops State
   const [shopSearch, setShopSearch] = useState('');
 
+  // Products State
+  const [productSearch, setProductSearch] = useState('');
+  const [isAddingProduct, setIsAddingProduct] = useState(false);
+  const [newProdName, setNewProdName] = useState('');
+  const [newProdCat, setNewProdCat] = useState<string>("Men's Fashion");
+  const [newProdDesc, setNewProdDesc] = useState('');
+  const [newProdPrice, setNewProdPrice] = useState<number>(1499);
+  const [newProdOriginalPrice, setNewProdOriginalPrice] = useState<number>(1999);
+  const [newProdStock, setNewProdStock] = useState<number>(10);
+  const [newProdImage, setNewProdImage] = useState('');
+  const [newProdFeatured, setNewProdFeatured] = useState(false);
+  const [newProdFabric, setNewProdFabric] = useState('Standard Retail Quality');
+
+  // Categories CRUD State
+  const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
+  const [editingCategory, setEditingCategory] = useState<MarketplaceCategory | null>(null);
+  const [categoryForm, setCategoryForm] = useState({
+    name: '',
+    description: '',
+    imageUrl: '',
+    active: true,
+  });
+
   // Reviews State
   const [reviewSearch, setReviewSearch] = useState('');
 
-  // Appointments Filtering
+  // Reports State
+  const [reportFilter, setReportFilter] = useState<'all' | MarketplaceReport['status']>('all');
+  const [reportNoteModal, setReportNoteModal] = useState<{
+    report: MarketplaceReport;
+    status: MarketplaceReport['status'];
+    adminNote: string;
+  } | null>(null);
+
+  // Appointments State
   const [appointmentSearch, setAppointmentSearch] = useState('');
   const [appointmentStatusFilter, setAppointmentStatusFilter] = useState<string>('all');
   const [appointmentDateFilter, setAppointmentDateFilter] = useState<string>('');
+  const [selectedAppointmentForDetails, setSelectedAppointmentForDetails] =
+    useState<Appointment | null>(null);
+  const [rescheduleData, setRescheduleData] = useState<{
+    appointment: Appointment;
+    newDate: string;
+    newTime: string;
+  } | null>(null);
 
-  // Orders Filtering & Modal
+  // Orders State
   const [orderSearch, setOrderSearch] = useState('');
   const [orderStatusFilter, setOrderStatusFilter] = useState<string>('all');
   const [selectedOrderForDetails, setSelectedOrderForDetails] = useState<Order | null>(null);
@@ -153,25 +248,7 @@ export const AdminDashboardPage: React.FC = () => {
     trackingNumber: string;
   } | null>(null);
 
-  // Modals for Appointments
-  const [selectedAppointmentForDetails, setSelectedAppointmentForDetails] = useState<Appointment | null>(null);
-  const [rescheduleData, setRescheduleData] = useState<{ appointment: Appointment; newDate: string; newTime: string } | null>(null);
-
-  // New Product Form State
-  const [isAddingProduct, setIsAddingProduct] = useState(false);
-  const [newProdName, setNewProdName] = useState('');
-  const [newProdCat, setNewProdCat] = useState<Product['category']>("Men's Fashion");
-  const [newProdDesc, setNewProdDesc] = useState('');
-  const [newProdPrice, setNewProdPrice] = useState<number>(2499);
-  const [newProdOriginalPrice, setNewProdOriginalPrice] = useState<number>(3499);
-  const [newProdStock, setNewProdStock] = useState<number>(10);
-  const [newProdImage, setNewProdImage] = useState('');
-  const [newProdFeatured, setNewProdFeatured] = useState(false);
-  const [newProdFabric, setNewProdFabric] = useState('100% Egyptian Cotton');
-  const [newProdFit, setNewProdFit] = useState('Tailored Fit');
-  const [newProdSizes, setNewProdSizes] = useState<ProductSize[]>(['S', 'M', 'L', 'XL']);
-
-  // New Coupon Form State
+  // Coupons State
   const [isAddingCoupon, setIsAddingCoupon] = useState(false);
   const [couponCode, setCouponCode] = useState('');
   const [couponType, setCouponType] = useState<'percentage' | 'fixed'>('percentage');
@@ -181,82 +258,140 @@ export const AdminDashboardPage: React.FC = () => {
   const [couponExpiry, setCouponExpiry] = useState('2026-12-31');
   const [couponDesc, setCouponDesc] = useState('');
 
-  // New Gallery Form State
+  // Gallery State
   const [isAddingGallery, setIsAddingGallery] = useState(false);
   const [newGalTitle, setNewGalTitle] = useState('');
   const [newGalCat, setNewGalCat] = useState<GalleryItem['category']>('Store Interior');
   const [newGalUrl, setNewGalUrl] = useState('');
 
-  // Editable Settings State
+  // Admin Profile & Store Settings State
+  const [adminProfileForm, setAdminProfileForm] = useState({
+    name: adminUser?.name || '',
+    email: adminUser?.email || '',
+  });
   const [storeForm, setStoreForm] = useState<StoreSettings>(settings);
   const [newBlockedDate, setNewBlockedDate] = useState('');
 
-  React.useEffect(() => {
+  // Form validation & sync states
+  const [prodErrors, setProdErrors] = useState<Record<string, string>>({});
+  const [catErrors, setCatErrors] = useState<Record<string, string>>({});
+  const [couponErrors, setCouponErrors] = useState<Record<string, string>>({});
+  const [galleryErrors, setGalleryErrors] = useState<Record<string, string>>({});
+  const [adminProfileErrors, setAdminProfileErrors] = useState<Record<string, string>>({});
+  const [storeFormErrors, setStoreFormErrors] = useState<Record<string, string>>({});
+  const [isSyncingDb, setIsSyncingDb] = useState(false);
+
+  useEffect(() => {
     setStoreForm(settings);
   }, [settings]);
 
-  // Overview calculations
+  useEffect(() => {
+    if (adminUser) {
+      setAdminProfileForm({ name: adminUser.name, email: adminUser.email });
+    }
+  }, [adminUser]);
+
   const today = new Date();
-  const todayYMD = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  const todayYMD = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(
+    2,
+    '0'
+  )}-${String(today.getDate()).padStart(2, '0')}`;
 
   const stats = useMemo(() => {
-    // Appointment stats
-    const totalAppointments = appointments.length;
-    const todayCount = appointments.filter((a) => a.appointmentDate === todayYMD).length;
-    const upcoming = appointments.filter((a) => a.appointmentDate >= todayYMD && (a.status === 'confirmed' || a.status === 'pending')).length;
-    const pendingApp = appointments.filter((a) => a.status === 'pending').length;
-    const confirmedApp = appointments.filter((a) => a.status === 'confirmed').length;
-    const cancelledApp = appointments.filter((a) => a.status === 'cancelled' || a.status === 'rejected').length;
-
-    // Order stats
+    const customersCount = userProfiles.filter((u) => u.role === 'customer').length;
+    const ownersCount = userProfiles.filter((u) => u.role === 'vendor').length;
+    const approvedShops = shops.filter((s) => s.status === 'approved').length;
+    const verifiedShops = shops.filter((s) => s.verified).length;
+    const pendingApps = vendorApplications.filter((v) => v.status === 'pending').length;
+    const openReports = reports.filter((r) => r.status === 'open').length;
     const totalOrders = orders.length;
-    const pendingOrders = orders.filter((o) => o.orderStatus === 'Order Placed' || o.orderStatus === 'Order Confirmed').length;
-    const processingOrders = orders.filter((o) => o.orderStatus === 'Processing' || o.orderStatus === 'Packed').length;
-    const shippedOrders = orders.filter((o) => o.orderStatus === 'Shipped' || o.orderStatus === 'Out for Delivery').length;
-    const deliveredOrders = orders.filter((o) => o.orderStatus === 'Delivered').length;
     const totalRevenue = orders
       .filter((o) => o.orderStatus !== 'Cancelled')
       .reduce((sum, o) => sum + o.totalAmount, 0);
-    const pendingCodRevenue = orders
-      .filter((o) => o.paymentMethod === 'COD' && o.paymentStatus === 'pending' && o.orderStatus !== 'Cancelled')
-      .reduce((sum, o) => sum + o.totalAmount, 0);
+    const activeProducts = products.filter((p) => p.active).length;
 
-    return { 
-      totalAppointments, 
-      todayCount, 
-      upcoming, 
-      pendingApp, 
-      confirmedApp, 
-      cancelledApp,
+    return {
+      customersCount,
+      ownersCount,
+      approvedShops,
+      verifiedShops,
+      pendingApps,
+      openReports,
       totalOrders,
-      pendingOrders,
-      processingOrders,
-      shippedOrders,
-      deliveredOrders,
       totalRevenue,
-      pendingCodRevenue
+      activeProducts,
     };
-  }, [appointments, orders, todayYMD]);
+  }, [userProfiles, shops, vendorApplications, reports, orders, products]);
 
-  // Filtered Appointments
-  const filteredAppointments = useMemo(() => {
-    return appointments.filter((a) => {
-      const matchSearch =
-        a.customerName.toLowerCase().includes(appointmentSearch.toLowerCase()) ||
-        a.phone.includes(appointmentSearch) ||
-        a.bookingId.toLowerCase().includes(appointmentSearch.toLowerCase());
-      const matchStatus = appointmentStatusFilter === 'all' || a.status === appointmentStatusFilter;
-      const matchDate = !appointmentDateFilter || a.appointmentDate === appointmentDateFilter;
-      return matchSearch && matchStatus && matchDate;
+  const filteredCustomers = useMemo(() => {
+    const q = customerSearch.trim().toLowerCase();
+    return userProfiles
+      .filter((u) => u.role === 'customer')
+      .filter(
+        (u) =>
+          !q ||
+          u.fullName.toLowerCase().includes(q) ||
+          u.email.toLowerCase().includes(q) ||
+          u.phone.includes(q)
+      );
+  }, [userProfiles, customerSearch]);
+
+  const filteredApplications = useMemo(() => {
+    return vendorApplications.filter((app) => {
+      const q = vendorSearch.toLowerCase();
+      const matchesSearch =
+        app.shopName.toLowerCase().includes(q) ||
+        app.ownerName.toLowerCase().includes(q) ||
+        app.phone.includes(vendorSearch) ||
+        app.email.toLowerCase().includes(q);
+      const matchesStatus =
+        vendorStatusFilter === 'all' || app.status === vendorStatusFilter;
+      return matchesSearch && matchesStatus;
     });
-  }, [appointments, appointmentSearch, appointmentStatusFilter, appointmentDateFilter]);
+  }, [vendorApplications, vendorSearch, vendorStatusFilter]);
 
-  // Filtered Orders
+  const filteredShopsList = useMemo(() => {
+    const q = shopSearch.toLowerCase();
+    return shops.filter(
+      (s) =>
+        s.shopName.toLowerCase().includes(q) ||
+        s.city.toLowerCase().includes(q) ||
+        (s.area && s.area.toLowerCase().includes(q)) ||
+        (s.category && s.category.toLowerCase().includes(q))
+    );
+  }, [shops, shopSearch]);
+
+  const filteredProductsList = useMemo(() => {
+    const q = productSearch.toLowerCase();
+    return products.filter(
+      (p) =>
+        !q ||
+        p.productName.toLowerCase().includes(q) ||
+        p.category.toLowerCase().includes(q) ||
+        (p.shopName && p.shopName.toLowerCase().includes(q))
+    );
+  }, [products, productSearch]);
+
+  const filteredReviewsList = useMemo(() => {
+    const q = reviewSearch.toLowerCase();
+    return reviews.filter(
+      (r) =>
+        r.customerName.toLowerCase().includes(q) ||
+        r.shopName.toLowerCase().includes(q) ||
+        r.comment.toLowerCase().includes(q)
+    );
+  }, [reviews, reviewSearch]);
+
+  const filteredReportsList = useMemo(() => {
+    return reports.filter((r) => reportFilter === 'all' || r.status === reportFilter);
+  }, [reports, reportFilter]);
+
   const filteredOrders = useMemo(() => {
     return orders.filter((o) => {
+      const q = orderSearch.toLowerCase();
       const matchSearch =
-        o.orderId.toLowerCase().includes(orderSearch.toLowerCase()) ||
-        o.customerName.toLowerCase().includes(orderSearch.toLowerCase()) ||
+        o.orderId.toLowerCase().includes(q) ||
+        o.customerName.toLowerCase().includes(q) ||
         o.phone.includes(orderSearch) ||
         o.shippingAddress.pinCode.includes(orderSearch);
       const matchStatus = orderStatusFilter === 'all' || o.orderStatus === orderStatusFilter;
@@ -264,10 +399,94 @@ export const AdminDashboardPage: React.FC = () => {
     });
   }, [orders, orderSearch, orderStatusFilter]);
 
-  // Handlers
+  const filteredAppointments = useMemo(() => {
+    return appointments.filter((a) => {
+      const q = appointmentSearch.toLowerCase();
+      const matchSearch =
+        a.customerName.toLowerCase().includes(q) ||
+        a.phone.includes(appointmentSearch) ||
+        a.bookingId.toLowerCase().includes(q);
+      const matchStatus =
+        appointmentStatusFilter === 'all' || a.status === appointmentStatusFilter;
+      const matchDate = !appointmentDateFilter || a.appointmentDate === appointmentDateFilter;
+      return matchSearch && matchStatus && matchDate;
+    });
+  }, [appointments, appointmentSearch, appointmentStatusFilter, appointmentDateFilter]);
+
+  const categoryOptions = useMemo(() => {
+    const catNames = categories.map((c) => c.name);
+    const base = ["Men's Fashion", "Women's Fashion", "Kids' Fashion", 'Accessories'];
+    return Array.from(new Set([...catNames, ...base]));
+  }, [categories]);
+
+  const openConfirm = (
+    title: string,
+    description: string,
+    onConfirm: () => void,
+    confirmLabel = 'Confirm'
+  ) => {
+    setConfirmState({ isOpen: true, title, description, confirmLabel, onConfirm });
+  };
+
+  const handleAdminImageUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    onResult: (url: string) => void,
+    label: string
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const storageRes = await uploadImageToSupabaseStorage(file, 'admin');
+      if (storageRes.url) {
+        onResult(storageRes.url);
+        addToast(`${label} uploaded to Supabase Storage`, 'success');
+        return;
+      }
+      const dataUrl = await readImageFileAsDataUrl(file, 2);
+      onResult(dataUrl);
+      addToast(`${label} ready for preview (local fallback)`, 'info');
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : 'Unable to load image.', 'error');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
   const handleSaveSettings = (e: React.FormEvent) => {
     e.preventDefault();
+    const errs: Record<string, string> = {};
+    const nameCheck = validateRequiredText(storeForm.businessName, 'Platform name', 2);
+    if (!nameCheck.valid && nameCheck.error) errs.businessName = nameCheck.error;
+    const phoneCheck = validatePhone(storeForm.phone);
+    if (!phoneCheck.valid && phoneCheck.error) errs.phone = phoneCheck.error;
+    if (storeForm.freeShippingThreshold < 0) errs.freeShippingThreshold = 'Cannot be negative.';
+    if (storeForm.standardShippingFee < 0) errs.standardShippingFee = 'Cannot be negative.';
+
+    setStoreFormErrors(errs);
+    if (Object.keys(errs).length > 0) {
+      addToast('Please correct the highlighted store configuration fields.', 'error');
+      return;
+    }
     updateSettings(storeForm);
+  };
+
+  const handleSaveAdminProfile = (e: React.FormEvent) => {
+    e.preventDefault();
+    const errs: Record<string, string> = {};
+    const nameCheck = validateRequiredText(adminProfileForm.name, 'Admin name', 2);
+    if (!nameCheck.valid && nameCheck.error) errs.name = nameCheck.error;
+    const emailCheck = validateEmail(adminProfileForm.email);
+    if (!emailCheck.valid && emailCheck.error) errs.email = emailCheck.error;
+
+    setAdminProfileErrors(errs);
+    if (Object.keys(errs).length > 0) {
+      addToast('Please enter a valid admin name and email.', 'error');
+      return;
+    }
+    updateAdminProfile({
+      name: adminProfileForm.name.trim(),
+      email: adminProfileForm.email.trim(),
+    });
   };
 
   const handleAddBlockedDate = () => {
@@ -290,71 +509,167 @@ export const AdminDashboardPage: React.FC = () => {
 
   const handleCreateProduct = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newProdName.trim() || !newProdImage.trim()) {
-      addToast('Name and Image URL are required', 'error');
+    const errs: Record<string, string> = {};
+    const nameCheck = validateRequiredText(newProdName, 'Product name', 2);
+    if (!nameCheck.valid && nameCheck.error) errs.name = nameCheck.error;
+    if (!Number.isFinite(Number(newProdPrice)) || Number(newProdPrice) <= 0) {
+      errs.price = 'Price must be greater than ₹0.';
+    }
+    if (Number(newProdOriginalPrice) > 0 && Number(newProdOriginalPrice) < Number(newProdPrice)) {
+      errs.originalPrice = 'Original price cannot be less than selling price.';
+    }
+    if (!Number.isFinite(Number(newProdStock)) || Number(newProdStock) < 0) {
+      errs.stock = 'Stock units cannot be negative.';
+    }
+    const imgCheck = validateRequiredText(newProdImage, 'Image URL', 5);
+    if (!imgCheck.valid && imgCheck.error) errs.image = imgCheck.error;
+
+    setProdErrors(errs);
+    if (Object.keys(errs).length > 0) {
+      addToast('Please fix the highlighted product fields.', 'error');
       return;
     }
+
     addProduct({
       productName: newProdName.trim(),
-      category: newProdCat,
-      description: newProdDesc.trim() || 'Curated boutique collection piece from FashTag BTM.',
-      price: newProdPrice,
-      originalPrice: newProdOriginalPrice,
-      stock: newProdStock,
-      sizes: newProdSizes.length > 0 ? newProdSizes : ['M', 'L'],
+      category: newProdCat as any,
+      description: newProdDesc.trim() || 'Curated marketplace catalog product.',
+      price: Number(newProdPrice),
+      originalPrice: Number(newProdOriginalPrice) || Number(newProdPrice),
+      stock: Number(newProdStock),
+      availability: Number(newProdStock) > 0 ? 'Available' : 'Out of Stock',
+      sizes: ['S', 'M', 'L', 'XL'] as ProductSize[],
       colors: [
-        { name: 'Onyx Black', hex: '#111111' },
-        { name: 'Warm Ivory', hex: '#fdfbf7' },
-        { name: 'Champagne Gold', hex: '#d4af37' }
+        { name: 'Standard', hex: '#111111' },
       ],
       fabric: newProdFabric,
-      fit: newProdFit,
       imageUrl: newProdImage.trim(),
       active: true,
       featured: newProdFeatured,
-      tags: [newProdCat, 'Curated', 'BTM Store'],
-      rating: 4.8,
-      reviewCount: 12
+      tags: [newProdCat, 'Verified'],
+      shopId: shops[0]?.shopId,
+      shopName: shops[0]?.shopName,
     });
     setNewProdName('');
     setNewProdDesc('');
     setNewProdImage('');
-    setNewProdPrice(2499);
-    setNewProdOriginalPrice(3499);
+    setNewProdPrice(1499);
+    setNewProdOriginalPrice(1999);
     setNewProdStock(10);
     setNewProdFeatured(false);
+    setProdErrors({});
     setIsAddingProduct(false);
+  };
+
+  const handleOpenCreateCategory = () => {
+    setEditingCategory(null);
+    setCatErrors({});
+    setCategoryForm({
+      name: '',
+      description: '',
+      imageUrl:
+        'https://images.unsplash.com/photo-1441986300917-64674bd600d8?auto=format&fit=crop&w=800&q=80',
+      active: true,
+    });
+    setIsCategoryModalOpen(true);
+  };
+
+  const handleOpenEditCategory = (cat: MarketplaceCategory) => {
+    setEditingCategory(cat);
+    setCatErrors({});
+    setCategoryForm({
+      name: cat.name,
+      description: cat.description,
+      imageUrl: cat.imageUrl,
+      active: cat.active,
+    });
+    setIsCategoryModalOpen(true);
+  };
+
+  const handleSaveCategory = (e: React.FormEvent) => {
+    e.preventDefault();
+    const errs: Record<string, string> = {};
+    const nameCheck = validateRequiredText(categoryForm.name, 'Category name', 2);
+    if (!nameCheck.valid && nameCheck.error) errs.name = nameCheck.error;
+    const imgCheck = validateRequiredText(categoryForm.imageUrl, 'Cover image URL', 5);
+    if (!imgCheck.valid && imgCheck.error) errs.imageUrl = imgCheck.error;
+
+    setCatErrors(errs);
+    if (Object.keys(errs).length > 0) {
+      addToast('Please correct the category form fields.', 'error');
+      return;
+    }
+
+    if (editingCategory) {
+      updateCategory(editingCategory.id, {
+        name: categoryForm.name.trim(),
+        description: categoryForm.description.trim(),
+        imageUrl: categoryForm.imageUrl.trim(),
+        active: categoryForm.active,
+      });
+    } else {
+      addCategory({
+        name: categoryForm.name.trim(),
+        description: categoryForm.description.trim() || 'Local retail storefronts and products.',
+        imageUrl: categoryForm.imageUrl.trim(),
+        active: categoryForm.active,
+      });
+    }
+    setIsCategoryModalOpen(false);
   };
 
   const handleCreateCouponSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!couponCode.trim()) {
-      addToast('Coupon code is required', 'error');
+    const errs: Record<string, string> = {};
+    const codeCheck = validateRequiredText(couponCode, 'Coupon code', 3);
+    if (!codeCheck.valid && codeCheck.error) errs.code = codeCheck.error;
+    if (!Number.isFinite(Number(couponValue)) || Number(couponValue) <= 0) {
+      errs.value = 'Discount value must be greater than 0.';
+    } else if (couponType === 'percentage' && Number(couponValue) > 100) {
+      errs.value = 'Percentage discount cannot exceed 100%.';
+    }
+    if (Number(couponMinOrder) < 0) errs.minOrder = 'Minimum order cannot be negative.';
+
+    setCouponErrors(errs);
+    if (Object.keys(errs).length > 0) {
+      addToast('Please fix the highlighted coupon fields.', 'error');
       return;
     }
+
     createCoupon({
       code: couponCode.trim().toUpperCase(),
       type: couponType,
-      value: couponValue,
-      minOrderAmount: couponMinOrder,
-      maxDiscount: couponType === 'percentage' ? couponMaxDiscount : undefined,
+      value: Number(couponValue),
+      minOrderAmount: Number(couponMinOrder),
+      maxDiscount: couponType === 'percentage' ? Number(couponMaxDiscount) : undefined,
       expiryDate: couponExpiry,
       active: true,
-      description: couponDesc || `${couponValue}${couponType === 'percentage' ? '%' : '₹'} off on orders above ₹${couponMinOrder}`,
+      description:
+        couponDesc ||
+        `${couponValue}${couponType === 'percentage' ? '%' : '₹'} off on orders above ₹${couponMinOrder}`,
       usedCount: 0,
-      usageLimit: 500
+      usageLimit: 500,
     });
     setCouponCode('');
     setCouponDesc('');
+    setCouponErrors({});
     setIsAddingCoupon(false);
   };
 
   const handleCreateGalleryItem = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newGalTitle.trim() || !newGalUrl.trim()) {
-      addToast('Title and Image URL are required', 'error');
+    const errs: Record<string, string> = {};
+    const titleCheck = validateRequiredText(newGalTitle, 'Photo title', 2);
+    if (!titleCheck.valid && titleCheck.error) errs.title = titleCheck.error;
+    const urlCheck = validateRequiredText(newGalUrl, 'Image URL', 5);
+    if (!urlCheck.valid && urlCheck.error) errs.url = urlCheck.error;
+
+    setGalleryErrors(errs);
+    if (Object.keys(errs).length > 0) {
+      addToast('Photo title and image are required.', 'error');
       return;
     }
+
     addGalleryItem({
       title: newGalTitle.trim(),
       category: newGalCat,
@@ -362,7 +677,17 @@ export const AdminDashboardPage: React.FC = () => {
     });
     setNewGalTitle('');
     setNewGalUrl('');
+    setGalleryErrors({});
     setIsAddingGallery(false);
+  };
+
+  const handleManualSync = async () => {
+    setIsSyncingDb(true);
+    try {
+      await refreshFromSupabase();
+    } finally {
+      setIsSyncingDb(false);
+    }
   };
 
   const handleExecuteReschedule = async () => {
@@ -372,12 +697,10 @@ export const AdminDashboardPage: React.FC = () => {
       rescheduleData.newDate,
       rescheduleData.newTime
     );
-    if (ok) {
-      setRescheduleData(null);
-    }
+    if (ok) setRescheduleData(null);
   };
 
-  const handleExecuteOrderStatusUpdate = async () => {
+  const handleExecuteOrderStatusUpdate = () => {
     if (!statusUpdateModal) return;
     updateOrderStatus(
       statusUpdateModal.order.orderId,
@@ -389,1746 +712,2321 @@ export const AdminDashboardPage: React.FC = () => {
     setStatusUpdateModal(null);
   };
 
-  // Filtered vendor applications
-  const filteredApplications = useMemo(() => {
-    return vendorApplications.filter((app) => {
-      const matchesSearch = 
-        app.shopName.toLowerCase().includes(vendorSearch.toLowerCase()) ||
-        app.ownerName.toLowerCase().includes(vendorSearch.toLowerCase()) ||
-        app.phone.includes(vendorSearch) ||
-        app.email.toLowerCase().includes(vendorSearch.toLowerCase());
-      const matchesStatus = vendorStatusFilter === 'all' || app.status === vendorStatusFilter;
-      return matchesSearch && matchesStatus;
-    });
-  }, [vendorApplications, vendorSearch, vendorStatusFilter]);
-
-  // Filtered shops
-  const filteredShopsList = useMemo(() => {
-    return shops.filter((s) => {
-      return (
-        s.shopName.toLowerCase().includes(shopSearch.toLowerCase()) ||
-        s.city.toLowerCase().includes(shopSearch.toLowerCase()) ||
-        (s.area && s.area.toLowerCase().includes(shopSearch.toLowerCase())) ||
-        (s.category && s.category.toLowerCase().includes(shopSearch.toLowerCase()))
-      );
-    });
-  }, [shops, shopSearch]);
-
-  // Filtered reviews
-  const filteredReviewsList = useMemo(() => {
-    return reviews.filter((r) => {
-      return (
-        r.customerName.toLowerCase().includes(reviewSearch.toLowerCase()) ||
-        r.shopName.toLowerCase().includes(reviewSearch.toLowerCase()) ||
-        r.comment.toLowerCase().includes(reviewSearch.toLowerCase())
-      );
-    });
-  }, [reviews, reviewSearch]);
+  const sidebarItems: SidebarItem[] = [
+    { id: 'overview', label: 'Overview', icon: <Layers className="w-4 h-4" /> },
+    { id: 'customers', label: 'Customers', icon: <UserCheck className="w-4 h-4" />, badge: stats.customersCount },
+    { id: 'vendorApplications', label: 'Shop Approvals', icon: <Users className="w-4 h-4" />, badge: stats.pendingApps },
+    { id: 'shops', label: 'Local Shops', icon: <Store className="w-4 h-4" />, badge: shops.length },
+    { id: 'products', label: 'Products & Stock', icon: <Sparkles className="w-4 h-4" />, badge: products.length },
+    { id: 'categories', label: 'Categories', icon: <FolderTree className="w-4 h-4" />, badge: categories.length },
+    { id: 'reviews', label: 'Reviews', icon: <Star className="w-4 h-4" />, badge: reviews.length },
+    { id: 'reports', label: 'Reported Listings', icon: <Flag className="w-4 h-4" />, badge: stats.openReports },
+    { id: 'orders', label: 'Orders', icon: <ShoppingBag className="w-4 h-4" />, badge: orders.length },
+    { id: 'appointments', label: 'Appointments', icon: <Calendar className="w-4 h-4" />, badge: appointments.length },
+    { id: 'coupons', label: 'Coupons', icon: <Percent className="w-4 h-4" />, badge: coupons.length },
+    { id: 'gallery', label: 'Gallery Media', icon: <ImageIcon className="w-4 h-4" />, badge: gallery.length },
+    { id: 'settings', label: 'Admin & Store Settings', icon: <SettingsIcon className="w-4 h-4" /> },
+    { id: 'database', label: 'Supabase & SQL', icon: <Database className="w-4 h-4" /> },
+  ];
 
   if (!adminUser) return null;
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
-      {/* Top Header & Session Bar */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-6 rounded-3xl bg-[#12141f] border border-[#232738] shadow-2xl">
+      {/* Header Bar */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-6 rounded-sm bg-obsidian-900 border border-ivory-100/10 shadow-xl">
         <div className="space-y-1">
-          <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
-            <span className="text-[10px] uppercase font-bold tracking-[0.25em] text-[#d4af37]">
-              Store Administration
-            </span>
+          <div className="flex items-center gap-2.5">
+            <StatusBadge label="Platform Administrator" tone="success" />
           </div>
-          <h1 className="font-heading text-2xl sm:text-3xl font-bold text-[#fcfaf4]">
-            {settings.businessName} Retail & Logistics Console
+          <h1 className="font-heading text-2xl sm:text-3xl font-bold text-ivory-50">
+            LocalBiz Marketplace Administration
           </h1>
-          <p className="text-xs text-[#908878]">
-            Logged in as <strong className="text-white">{adminUser.name}</strong> ({adminUser.email}) • BTM 1st Stage Bengaluru
+          <p className="text-xs text-ivory-300/70">
+            Signed in as <strong className="text-ivory-100">{adminUser.name}</strong> ({adminUser.email})
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
-          <button
-            onClick={() => {
-              if (window.confirm('Reset store to default demo products and appointments?')) {
-                resetToDefaults();
-              }
-            }}
-            className="px-4 py-2 rounded-full border border-white/10 hover:border-white/30 text-xs text-[#b8b09f] hover:text-white transition-colors flex items-center gap-1.5"
-            title="Reset to factory demo data"
+        <div className="flex flex-wrap items-center gap-3">
+          <Button
+            variant="secondary"
+            size="sm"
+            leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
+            onClick={() =>
+              openConfirm(
+                'Reset Demo Data',
+                'Restore marketplace categories, shops, products, appointments, and sample reports to factory demonstration defaults?',
+                resetToDefaults,
+                'Reset Data'
+              )
+            }
           >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>Reset Demo</span>
-          </button>
-
-          <button
+            Reset Demo
+          </Button>
+          <Button
+            variant="danger"
+            size="sm"
+            leftIcon={<LogOut className="w-3.5 h-3.5" />}
             onClick={logoutAdmin}
-            className="px-5 py-2 rounded-full bg-[#201518] border border-rose-900/60 text-rose-300 hover:bg-rose-950 text-xs font-semibold transition-colors flex items-center gap-1.5"
           >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>Sign Out</span>
-          </button>
+            Sign Out
+          </Button>
         </div>
       </div>
 
-      {/* Tabs Navigation */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-2 scrollbar-none border-b border-[#212433]">
-        {[
-          { key: 'overview', label: 'Overview', icon: Layers },
-          { 
-            key: 'vendorApplications', 
-            label: `Vendor Onboarding (${vendorApplications.filter((v) => v.status === 'pending').length} Pending)`, 
-            icon: Users 
-          },
-          { key: 'shops', label: `Local Shops (${shops.length})`, icon: Store },
-          { key: 'reviews', label: `Reviews (${reviews.length})`, icon: Star },
-          { key: 'orders', label: `Orders (${orders.length})`, icon: ShoppingBag },
-          { key: 'appointments', label: `Appointments (${appointments.length})`, icon: Calendar },
-          { key: 'products', label: `Products & Stock (${products.length})`, icon: Sparkles },
-          { key: 'coupons', label: `Coupons (${coupons.length})`, icon: Percent },
-          { key: 'store', label: 'Store & Slots Settings', icon: SettingsIcon },
-          { key: 'gallery', label: `Gallery Media (${gallery.length})`, icon: ImageIcon },
-          { key: 'database', label: 'Supabase & SQL', icon: Database },
-        ].map((tab) => {
-          const Icon = tab.icon;
-          const isActive = activeTab === tab.key;
-          return (
-            <button
-              key={tab.key}
-              onClick={() => setActiveTab(tab.key as any)}
-              className={`flex items-center gap-2 px-4 py-3 rounded-t-xl text-xs font-semibold tracking-wider transition-all whitespace-nowrap ${
-                isActive
-                  ? 'bg-[#181a26] text-[#d4af37] border-t-2 border-[#d4af37] font-bold shadow-lg'
-                  : 'text-[#9c9585] hover:text-white hover:bg-[#131520]'
-              }`}
-            >
-              <Icon className="w-4 h-4" />
-              <span>{tab.label}</span>
-            </button>
-          );
-        })}
-      </div>
+      {/* Main Sidebar + Active Panel */}
+      <div className="flex flex-col lg:flex-row gap-8">
+        <DashboardSidebar
+          title="Admin Navigation"
+          subtitle={adminUser.name}
+          items={sidebarItems}
+          activeId={activeTab}
+          onSelect={(id) => setActiveTab(id as AdminTab)}
+        />
 
-      {/* TAB 1: OVERVIEW */}
-      {activeTab === 'overview' && (
-        <div className="space-y-8 animate-in fade-in">
-          {/* Key Metrics Grid */}
-          <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-4">
-            <div className="p-5 rounded-2xl bg-[#12141e] border border-[#212536] space-y-2">
-              <span className="text-[10px] text-[#8e8777] uppercase font-bold tracking-wider block">
-                Total Orders
-              </span>
-              <span className="font-heading text-3xl font-extrabold text-[#d4af37] block">
-                {stats.totalOrders}
-              </span>
-              <span className="text-[10px] text-emerald-400 block">{stats.deliveredOrders} delivered</span>
-            </div>
-
-            <div className="p-5 rounded-2xl bg-[#12141e] border border-[#212536] space-y-2">
-              <span className="text-[10px] text-[#8e8777] uppercase font-bold tracking-wider block">
-                E-Comm Revenue
-              </span>
-              <span className="font-heading text-2xl font-extrabold text-white block">
-                ₹{stats.totalRevenue.toLocaleString('en-IN')}
-              </span>
-              <span className="text-[10px] text-[#8e8777] block">From {orders.length} transactions</span>
-            </div>
-
-            <div className="p-5 rounded-2xl bg-[#12141e] border border-[#212536] space-y-2">
-              <span className="text-[10px] text-amber-400 uppercase font-bold tracking-wider block">
-                Pending COD
-              </span>
-              <span className="font-heading text-2xl font-extrabold text-amber-400 block">
-                ₹{stats.pendingCodRevenue.toLocaleString('en-IN')}
-              </span>
-              <span className="text-[10px] text-[#8e8777] block">To collect on delivery</span>
-            </div>
-
-            <div className="p-5 rounded-2xl bg-[#12141e] border border-[#212536] space-y-2">
-              <span className="text-[10px] text-[#8e8777] uppercase font-bold tracking-wider block">
-                Active Bookings
-              </span>
-              <span className="font-heading text-3xl font-extrabold text-white block">
-                {stats.totalAppointments}
-              </span>
-              <span className="text-[10px] text-[#d4af37] block">{stats.todayCount} scheduled today</span>
-            </div>
-
-            <div className="p-5 rounded-2xl bg-[#12141e] border border-[#212536] space-y-2">
-              <span className="text-[10px] text-emerald-400 uppercase font-bold tracking-wider block">
-                Active Outfits
-              </span>
-              <span className="font-heading text-3xl font-extrabold text-emerald-400 block">
-                {products.filter(p => p.active).length}
-              </span>
-              <span className="text-[10px] text-[#8e8777] block">In BTM stock</span>
-            </div>
-
-            <div className="p-5 rounded-2xl bg-[#12141e] border border-[#212536] space-y-2">
-              <span className="text-[10px] text-[#8e8777] uppercase font-bold tracking-wider block">
-                Live Coupons
-              </span>
-              <span className="font-heading text-3xl font-extrabold text-white block">
-                {coupons.filter(c => c.active).length}
-              </span>
-              <span className="text-[10px] text-[#8e8777] block">Discount promos</span>
-            </div>
-          </div>
-
-          {/* Quick Actions & Recent Activity Dual Grid */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Recent Orders Overview */}
-            <div className="p-6 rounded-2xl bg-[#12141e] border border-[#212536] space-y-4">
-              <div className="flex items-center justify-between">
-                <h3 className="font-heading text-base font-bold text-white flex items-center gap-2">
-                  <ShoppingBag className="w-4 h-4 text-[#d4af37]" />
-                  <span>Recent Customer Orders</span>
-                </h3>
-                <button
-                  onClick={() => setActiveTab('orders')}
-                  className="text-xs text-[#d4af37] hover:underline"
-                >
-                  View All Orders
-                </button>
-              </div>
-
-              <div className="space-y-3">
-                {orders.slice(0, 4).map((ord) => (
-                  <div
-                    key={ord.orderId}
-                    className="p-3 rounded-xl bg-[#171926] flex items-center justify-between text-xs"
-                  >
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono font-bold text-[#d4af37]">{ord.orderId}</span>
-                        <span className="text-[#8e8777]">• {ord.customerName}</span>
-                      </div>
-                      <p className="text-[11px] text-[#8e8777] mt-0.5">
-                        {ord.items.length} items • ₹{ord.totalAmount.toLocaleString('en-IN')} ({ord.paymentMethod})
-                      </p>
+        <main className="flex-1 min-w-0 space-y-6">
+          {/* OVERVIEW */}
+          {activeTab === 'overview' && (
+            <div className="space-y-6">
+              <div className="p-4 bg-obsidian-900 border border-ivory-100/10 rounded-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start sm:items-center gap-3">
+                  <Database className="w-5 h-5 text-gold-400 shrink-0 mt-0.5 sm:mt-0" />
+                  <div className="text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-ivory-50">Supabase Cloud Sync</span>
+                      <StatusBadge
+                        label={supabaseStatus.connected ? 'Supabase Connected' : 'Offline / Setup Needed'}
+                        tone={supabaseStatus.connected ? 'success' : 'warning'}
+                      />
                     </div>
-                    <span className="px-2.5 py-0.5 rounded-full bg-[#d4af37]/15 text-[#d4af37] text-[10px] font-semibold">
-                      {ord.orderStatus}
-                    </span>
+                    {(lastSyncError || supabaseStatus.error) && (
+                      <p className="text-amber-300 mt-1 flex items-center gap-1.5">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                        <span>{lastSyncError || supabaseStatus.error}</span>
+                      </p>
+                    )}
                   </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Upcoming Styling Appointments */}
-            <div className="p-6 rounded-2xl bg-[#12141e] border border-[#212536] space-y-4">
-              <div className="flex items-center justify-between">
-                <h3 className="font-heading text-base font-bold text-white flex items-center gap-2">
-                  <Calendar className="w-4 h-4 text-[#d4af37]" />
-                  <span>Upcoming In-Store Bookings</span>
-                </h3>
-                <button
-                  onClick={() => setActiveTab('appointments')}
-                  className="text-xs text-[#d4af37] hover:underline"
-                >
-                  View All Bookings
-                </button>
-              </div>
-
-              <div className="space-y-3">
-                {appointments.slice(0, 4).map((app) => (
-                  <div
-                    key={app.bookingId}
-                    className="p-3 rounded-xl bg-[#171926] flex items-center justify-between text-xs"
-                  >
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono font-bold text-[#d4af37]">{app.bookingId}</span>
-                        <span className="text-[#f5f2eb]">• {app.customerName}</span>
-                      </div>
-                      <p className="text-[11px] text-[#8e8777] mt-0.5">
-                        {app.appointmentDate} at {app.appointmentTime} ({app.shoppingCategory})
-                      </p>
-                    </div>
-                    <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold ${
-                      app.status === 'confirmed' ? 'bg-emerald-500/20 text-emerald-400' : 'bg-amber-500/20 text-amber-400'
-                    }`}>
-                      {app.status}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* TAB: VENDOR APPLICATIONS & ONBOARDING */}
-      {activeTab === 'vendorApplications' && (
-        <div className="space-y-6 animate-in fade-in">
-          {/* Header & Controls */}
-          <div className="flex flex-col md:flex-row items-center justify-between gap-4 p-4 rounded-2xl bg-[#12141e] border border-[#232738]">
-            <div className="relative w-full md:w-80">
-              <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#7f786a]" />
-              <input
-                type="text"
-                placeholder="Search by shop, owner, phone or email..."
-                value={vendorSearch}
-                onChange={(e) => setVendorSearch(e.target.value)}
-                className="w-full bg-[#181a26] border border-[#2c3042] text-xs text-white placeholder-[#7f786a] pl-10 pr-4 py-2.5 rounded-xl focus:outline-none focus:border-[#d4af37]"
-              />
-            </div>
-
-            <div className="flex items-center gap-2 overflow-x-auto w-full md:w-auto">
-              {(['all', 'pending', 'approved', 'rejected'] as const).map((st) => (
-                <button
-                  key={st}
-                  onClick={() => setVendorStatusFilter(st)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold uppercase tracking-wider transition-all whitespace-nowrap ${
-                    vendorStatusFilter === st
-                      ? 'bg-[#d4af37] text-black shadow-md'
-                      : 'bg-[#181a26] text-[#908878] hover:text-white border border-[#232738]'
-                  }`}
-                >
-                  {st} ({st === 'all' ? vendorApplications.length : vendorApplications.filter((v) => v.status === st).length})
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Applications List */}
-          {filteredApplications.length === 0 ? (
-            <div className="p-12 text-center rounded-2xl bg-[#12141e] border border-[#232738]">
-              <Users className="w-12 h-12 text-[#9a9486] mx-auto mb-3 opacity-40" />
-              <p className="text-sm font-semibold text-white">No vendor applications found</p>
-              <p className="text-xs text-[#9a9486] mt-1">Vendors will appear here as soon as they submit registration.</p>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              {filteredApplications.map((app) => (
-                <div
-                  key={app.applicationId}
-                  className="p-5 rounded-2xl bg-[#12141e] border border-[#232738] hover:border-[#2f354c] transition-all space-y-4"
-                >
-                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-[#1c1f2e] pb-3">
-                    <div>
-                      <div className="flex items-center gap-2.5">
-                        <h3 className="font-heading text-lg font-bold text-white">{app.shopName}</h3>
-                        <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${
-                          app.status === 'approved'
-                            ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                            : app.status === 'rejected'
-                            ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30'
-                            : 'bg-amber-500/20 text-amber-400 border border-amber-500/30 animate-pulse'
-                        }`}>
-                          {app.status}
-                        </span>
-                      </div>
-                      <p className="text-xs text-[#a29b8c] mt-0.5">
-                        Owner: <strong className="text-white">{app.ownerName}</strong> • Submitted: {new Date(app.submittedAt).toLocaleDateString()}
-                      </p>
-                    </div>
-
-                    {/* Quick Action Buttons */}
-                    <div className="flex items-center gap-2">
-                      {app.status === 'pending' && (
-                        <>
-                          <button
-                            onClick={() => approveVendorApplication(app.applicationId)}
-                            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs transition-colors flex items-center gap-1.5 shadow-md"
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                            <span>Approve & Publish</span>
-                          </button>
-                          <button
-                            onClick={() => {
-                              setRejectModalAppId(app.applicationId);
-                              setRejectReasonInput('');
-                            }}
-                            className="px-4 py-2 rounded-xl bg-rose-950/80 hover:bg-rose-900 border border-rose-800 text-rose-300 font-semibold text-xs transition-colors flex items-center gap-1.5"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                            <span>Reject</span>
-                          </button>
-                        </>
-                      )}
-                      {app.status === 'approved' && (
-                        <span className="text-xs text-emerald-400 font-semibold flex items-center gap-1">
-                          <CheckCircle2 className="w-4 h-4" />
-                          <span>Active on Marketplace</span>
-                        </span>
-                      )}
-                      {app.status === 'rejected' && (
-                        <span className="text-xs text-rose-400">
-                          Reason: {app.rejectionReason || 'Requirements not met'}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Details Grid */}
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-                    <div className="p-3 rounded-xl bg-[#171926] space-y-1">
-                      <span className="text-[10px] uppercase font-bold text-[#8e8777] block">Contact Information</span>
-                      <p className="text-white flex items-center gap-1.5">
-                        <Phone className="w-3 h-3 text-[#d4af37]" />
-                        <span>{app.phone}</span>
-                      </p>
-                      <p className="text-[#a0998c]">Email: {app.email}</p>
-                      {app.whatsapp && (
-                        <p className="text-emerald-400">WhatsApp: {app.whatsapp}</p>
-                      )}
-                    </div>
-
-                    <div className="p-3 rounded-xl bg-[#171926] space-y-1">
-                      <span className="text-[10px] uppercase font-bold text-[#8e8777] block">Store Location</span>
-                      <p className="text-white flex items-center gap-1.5">
-                        <MapPin className="w-3 h-3 text-[#d4af37]" />
-                        <span>{app.address}</span>
-                      </p>
-                      <p className="text-[#a0998c]">{app.city} {app.pincode ? `• PIN: ${app.pincode}` : ''}</p>
-                    </div>
-
-                    <div className="p-3 rounded-xl bg-[#171926] space-y-1">
-                      <span className="text-[10px] uppercase font-bold text-[#8e8777] block">Business Details</span>
-                      <p className="text-white">Categories: {app.categories?.join(', ') || 'General'}</p>
-                      {app.gstNumber && <p className="text-[#a0998c]">GSTIN: {app.gstNumber}</p>}
-                      {app.panNumber && <p className="text-[#a0998c]">PAN: {app.panNumber}</p>}
-                    </div>
-                  </div>
-
-                  {app.businessDescription && (
-                    <div className="text-xs text-[#a29b8c] bg-[#151724] p-3 rounded-xl">
-                      <strong className="text-white">Store Bio:</strong> {app.businessDescription}
-                    </div>
-                  )}
                 </div>
-              ))}
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
+                  isLoading={isSyncingDb || isLoadingData}
+                  onClick={handleManualSync}
+                >
+                  Sync Supabase
+                </Button>
+              </div>
+
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                <div className="p-5 bg-obsidian-900 border border-ivory-100/10 rounded-sm">
+                  <p className="text-[10px] uppercase tracking-[0.18em] text-ivory-300/70">Customers</p>
+                  <p className="font-heading text-3xl font-bold text-ivory-50 mt-1 tabular-nums">
+                    {stats.customersCount}
+                  </p>
+                  <p className="text-xs text-ivory-300/60 mt-1">Registered buyers</p>
+                </div>
+
+                <div className="p-5 bg-obsidian-900 border border-ivory-100/10 rounded-sm">
+                  <p className="text-[10px] uppercase tracking-[0.18em] text-ivory-300/70">Local Shops</p>
+                  <p className="font-heading text-3xl font-bold text-gold-400 mt-1 tabular-nums">
+                    {stats.approvedShops}
+                  </p>
+                  <p className="text-xs text-emerald-400 mt-1 tabular-nums">
+                    {stats.verifiedShops} verified • {stats.ownersCount} owners
+                  </p>
+                </div>
+
+                <div className="p-5 bg-obsidian-900 border border-ivory-100/10 rounded-sm">
+                  <p className="text-[10px] uppercase tracking-[0.18em] text-ivory-300/70">Pending Approvals</p>
+                  <p className="font-heading text-3xl font-bold text-amber-300 mt-1 tabular-nums">
+                    {stats.pendingApps}
+                  </p>
+                  <p className="text-xs text-ivory-300/60 mt-1 tabular-nums">
+                    {stats.openReports} open reports
+                  </p>
+                </div>
+
+                <div className="p-5 bg-obsidian-900 border border-ivory-100/10 rounded-sm">
+                  <p className="text-[10px] uppercase tracking-[0.18em] text-ivory-300/70">Total Revenue</p>
+                  <p className="font-heading text-2xl sm:text-3xl font-bold text-emerald-400 mt-1 tabular-nums">
+                    ₹{stats.totalRevenue.toLocaleString('en-IN')}
+                  </p>
+                  <p className="text-xs text-ivory-300/60 mt-1 tabular-nums">
+                    {stats.totalOrders} orders • {stats.activeProducts} products
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                {/* Recent Orders */}
+                <div className="p-5 bg-obsidian-900 border border-ivory-100/10 rounded-sm space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h2 className="font-heading text-sm uppercase tracking-wider text-ivory-50">
+                      Recent Customer Orders
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('orders')}
+                      className="text-xs text-gold-400 hover:underline cursor-pointer"
+                    >
+                      View All Orders
+                    </button>
+                  </div>
+                  <div className="space-y-2.5">
+                    {orders.slice(0, 4).map((ord) => (
+                      <div
+                        key={ord.orderId}
+                        className="p-3 bg-obsidian-950 border border-ivory-100/10 rounded-sm flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div>
+                          <span className="font-mono font-bold text-gold-400">{ord.orderId}</span>
+                          <span className="text-ivory-300/70 ml-2">{ord.customerName}</span>
+                          <p className="text-[11px] text-ivory-300/60 mt-0.5 tabular-nums">
+                            ₹{ord.totalAmount.toLocaleString('en-IN')} ({ord.paymentMethod})
+                          </p>
+                        </div>
+                        <StatusBadge label={ord.orderStatus} />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Open Reports & Vendor Queue */}
+                <div className="p-5 bg-obsidian-900 border border-ivory-100/10 rounded-sm space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h2 className="font-heading text-sm uppercase tracking-wider text-ivory-50">
+                      Moderation &amp; Approval Queue
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('reports')}
+                      className="text-xs text-gold-400 hover:underline cursor-pointer"
+                    >
+                      Open Reports ({stats.openReports})
+                    </button>
+                  </div>
+                  <div className="space-y-2.5">
+                    {reports.slice(0, 3).map((rep) => (
+                      <div
+                        key={rep.id}
+                        className="p-3 bg-obsidian-950 border border-ivory-100/10 rounded-sm flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-semibold text-ivory-100 block truncate">
+                            {rep.targetName} ({rep.targetType})
+                          </span>
+                          <span className="text-[11px] text-ivory-300/70 truncate block">
+                            {rep.reason}
+                          </span>
+                        </div>
+                        <StatusBadge label={rep.status} />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
             </div>
           )}
-        </div>
-      )}
 
-      {/* TAB: SHOPS DIRECTORY MODERATION */}
-      {activeTab === 'shops' && (
-        <div className="space-y-6 animate-in fade-in">
-          {/* Header & Controls */}
-          <div className="flex flex-col md:flex-row items-center justify-between gap-4 p-4 rounded-2xl bg-[#12141e] border border-[#232738]">
-            <div className="relative w-full md:w-80">
-              <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#7f786a]" />
-              <input
-                type="text"
-                placeholder="Search shops by name, category or area..."
-                value={shopSearch}
-                onChange={(e) => setShopSearch(e.target.value)}
-                className="w-full bg-[#181a26] border border-[#2c3042] text-xs text-white placeholder-[#7f786a] pl-10 pr-4 py-2.5 rounded-xl focus:outline-none focus:border-[#d4af37]"
-              />
-            </div>
-            <div className="text-xs text-[#9a9486]">
-              Total Verified Stores: <strong className="text-white">{shops.length}</strong>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {filteredShopsList.map((shop) => (
-              <div
-                key={shop.shopId}
-                className="p-5 rounded-2xl bg-[#12141e] border border-[#232738] hover:border-[#2f354c] transition-all flex flex-col justify-between space-y-4"
-              >
+          {/* CUSTOMERS MANAGEMENT */}
+          {activeTab === 'customers' && (
+            <div className="space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-[#d4af37] bg-[#1a1e2e] px-2.5 py-0.5 rounded-full border border-[#2a3048]">
-                      {shop.category || 'Retail Store'}
-                    </span>
-                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                      shop.status === 'suspended'
-                        ? 'bg-rose-500/20 text-rose-400'
-                        : 'bg-emerald-500/20 text-emerald-400'
-                    }`}>
-                      {shop.status || 'Active'}
-                    </span>
-                  </div>
-
-                  <h3 className="font-heading text-lg font-bold text-white mt-2">{shop.shopName}</h3>
-                  <p className="text-xs text-[#9a9486] line-clamp-2 mt-1">{shop.description}</p>
-
-                  <div className="flex items-center gap-3 text-xs text-[#b8b09f] mt-3">
-                    <span className="flex items-center gap-1 text-amber-400 font-bold">
-                      <Star className="w-3.5 h-3.5 fill-current" />
-                      <span>{shop.rating || '5.0'}</span>
-                    </span>
-                    <span>•</span>
-                    <span>{shop.reviewCount || 0} Reviews</span>
-                    <span>•</span>
-                    <span className="text-white font-medium">{shop.area || shop.city}</span>
-                  </div>
+                  <h2 className="font-heading text-xl text-ivory-50 uppercase tracking-wider">
+                    Registered Customers ({filteredCustomers.length})
+                  </h2>
+                  <p className="text-xs text-ivory-300/70">
+                    Review customer profiles, order volume, and account standing.
+                  </p>
                 </div>
-
-                <div className="pt-3 border-t border-[#1c1f2e] space-y-2">
-                  <div className="grid grid-cols-2 gap-2 text-xs">
-                    <button
-                      onClick={() => toggleShopStatus(shop.shopId, shop.status === 'approved' ? 'suspended' : 'approved')}
-                      className={`py-1.5 rounded-lg font-semibold transition-colors ${
-                        shop.status === 'suspended'
-                          ? 'bg-emerald-600/30 text-emerald-300 hover:bg-emerald-600/40'
-                          : 'bg-rose-950/60 text-rose-300 hover:bg-rose-950'
-                      }`}
-                    >
-                      {shop.status === 'suspended' ? 'Activate' : 'Suspend'}
-                    </button>
-                    <button
-                      onClick={() => toggleShopFeatured(shop.shopId)}
-                      className={`py-1.5 rounded-lg font-semibold border transition-colors ${
-                        shop.featured
-                          ? 'bg-[#d4af37]/20 text-[#d4af37] border-[#d4af37]/40'
-                          : 'bg-[#181a26] text-[#8e8777] border-[#2c3042] hover:text-white'
-                      }`}
-                    >
-                      {shop.featured ? '★ Featured' : 'Feature'}
-                    </button>
-                  </div>
-
-                  <a
-                    href={`#/shop/${shop.shopId}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="w-full flex items-center justify-center gap-1.5 py-1.5 text-xs text-[#cfc7b8] hover:text-white bg-[#171926] rounded-lg transition-colors"
-                  >
-                    <span>View Live Storefront</span>
-                    <ExternalLink className="w-3 h-3 text-[#d4af37]" />
-                  </a>
+                <div className="w-full sm:w-72">
+                  <Input
+                    type="text"
+                    leftIcon={<Search className="w-4 h-4" />}
+                    placeholder="Search name, email, phone..."
+                    value={customerSearch}
+                    onChange={(e) => setCustomerSearch(e.target.value)}
+                  />
                 </div>
               </div>
-            ))}
-          </div>
-        </div>
-      )}
 
-      {/* TAB: REVIEWS MODERATION */}
-      {activeTab === 'reviews' && (
-        <div className="space-y-6 animate-in fade-in">
-          {/* Header & Controls */}
-          <div className="flex flex-col md:flex-row items-center justify-between gap-4 p-4 rounded-2xl bg-[#12141e] border border-[#232738]">
-            <div className="relative w-full md:w-80">
-              <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#7f786a]" />
-              <input
-                type="text"
-                placeholder="Search reviews by customer, shop or words..."
-                value={reviewSearch}
-                onChange={(e) => setReviewSearch(e.target.value)}
-                className="w-full bg-[#181a26] border border-[#2c3042] text-xs text-white placeholder-[#7f786a] pl-10 pr-4 py-2.5 rounded-xl focus:outline-none focus:border-[#d4af37]"
-              />
+              {filteredCustomers.length === 0 ? (
+                <EmptyState
+                  icon={<UserCheck className="w-6 h-6" />}
+                  title="No Customers Found"
+                  description="No customer profiles matched your search."
+                />
+              ) : (
+                <div className="bg-obsidian-900 border border-ivory-100/10 rounded-sm overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-obsidian-950/70 border-b border-ivory-100/10 text-[10px] uppercase tracking-[0.18em] text-ivory-300/75">
+                        <th className="py-3.5 px-4">Customer</th>
+                        <th className="py-3.5 px-4">Phone</th>
+                        <th className="py-3.5 px-4">Orders</th>
+                        <th className="py-3.5 px-4">Status</th>
+                        <th className="py-3.5 px-4 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-ivory-100/5">
+                      {filteredCustomers.map((cust) => {
+                        const custOrdersCount = orders.filter(
+                          (o) => o.email === cust.email || o.phone === cust.phone
+                        ).length;
+                        const suspended = cust.status === 'suspended';
+                        return (
+                          <tr key={cust.id} className="hover:bg-obsidian-950/40">
+                            <td className="py-3.5 px-4">
+                              <p className="font-semibold text-ivory-50">{cust.fullName}</p>
+                              <p className="text-[11px] text-ivory-300/70">{cust.email}</p>
+                            </td>
+                            <td className="py-3.5 px-4 text-ivory-200 tabular-nums">{cust.phone}</td>
+                            <td className="py-3.5 px-4 text-gold-400 font-semibold tabular-nums">
+                              {custOrdersCount}
+                            </td>
+                            <td className="py-3.5 px-4">
+                              <StatusBadge
+                                label={suspended ? 'Suspended' : 'Active'}
+                                tone={suspended ? 'danger' : 'success'}
+                              />
+                            </td>
+                            <td className="py-3.5 px-4 text-right">
+                              <Button
+                                variant={suspended ? 'secondary' : 'danger'}
+                                size="xs"
+                                onClick={() =>
+                                  openConfirm(
+                                    suspended ? 'Restore Customer Account' : 'Suspend Customer Account',
+                                    `${suspended ? 'Activate' : 'Suspend'} account access for ${cust.fullName}?`,
+                                    () => toggleUserAccountStatus(cust.id),
+                                    suspended ? 'Activate' : 'Suspend'
+                                  )
+                                }
+                              >
+                                {suspended ? 'Activate' : 'Suspend'}
+                              </Button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
-            <div className="text-xs text-[#9a9486]">
-              Total Customer Reviews: <strong className="text-white">{reviews.length}</strong>
-            </div>
-          </div>
+          )}
 
-          <div className="space-y-3">
-            {filteredReviewsList.map((rev) => (
-              <div
-                key={rev.id}
-                className="p-4 rounded-2xl bg-[#12141e] border border-[#232738] flex flex-col md:flex-row md:items-center justify-between gap-4"
-              >
-                <div className="space-y-1.5">
-                  <div className="flex items-center gap-2">
-                    <span className="font-bold text-white text-xs">{rev.customerName}</span>
-                    <span className="text-[#8e8777] text-xs">reviewed</span>
-                    <span className="font-semibold text-[#d4af37] text-xs">{rev.shopName}</span>
-                    <div className="flex items-center text-amber-400">
-                      {Array.from({ length: rev.rating }).map((_, i) => (
-                        <Star key={i} className="w-3 h-3 fill-current" />
-                      ))}
+          {/* SHOP APPROVALS / VENDOR APPLICATIONS */}
+          {activeTab === 'vendorApplications' && (
+            <div className="space-y-5">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-4 rounded-sm bg-obsidian-900 border border-ivory-100/10">
+                <div className="w-full md:w-80">
+                  <Input
+                    type="text"
+                    leftIcon={<Search className="w-4 h-4" />}
+                    placeholder="Search shop, owner, phone, email..."
+                    value={vendorSearch}
+                    onChange={(e) => setVendorSearch(e.target.value)}
+                  />
+                </div>
+                <div className="flex items-center gap-2 overflow-x-auto">
+                  {(['all', 'pending', 'approved', 'rejected'] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setVendorStatusFilter(st)}
+                      className={`px-3 py-1.5 rounded-sm text-xs font-semibold uppercase tracking-wider cursor-pointer transition-colors ${
+                        vendorStatusFilter === st
+                          ? 'bg-gold-500 text-obsidian-950'
+                          : 'bg-obsidian-950 text-ivory-300 border border-ivory-100/10 hover:text-ivory-50'
+                      }`}
+                    >
+                      {st} (
+                      {st === 'all'
+                        ? vendorApplications.length
+                        : vendorApplications.filter((v) => v.status === st).length}
+                      )
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {filteredApplications.length === 0 ? (
+                <EmptyState
+                  icon={<Users className="w-6 h-6" />}
+                  title="No Applications Found"
+                  description="Shop owner applications submitted via Seller Onboarding will appear here."
+                />
+              ) : (
+                <div className="space-y-4">
+                  {filteredApplications.map((app) => (
+                    <div
+                      key={app.applicationId}
+                      className="p-5 rounded-sm bg-obsidian-900 border border-ivory-100/10 space-y-4"
+                    >
+                      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-ivory-100/10 pb-3">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2.5">
+                            <h3 className="font-heading text-lg font-bold text-ivory-50">
+                              {app.shopName}
+                            </h3>
+                            <StatusBadge label={app.status} />
+                          </div>
+                          <p className="text-xs text-ivory-300/75 mt-1">
+                            Owner: <strong className="text-ivory-100">{app.ownerName}</strong> • Submitted{' '}
+                            {new Date(app.submittedAt).toLocaleDateString('en-IN')}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          {app.status === 'pending' && (
+                            <>
+                              <Button
+                                variant="primary"
+                                size="xs"
+                                leftIcon={<Check className="w-3.5 h-3.5" />}
+                                onClick={() => approveVendorApplication(app.applicationId)}
+                              >
+                                Approve &amp; Publish
+                              </Button>
+                              <Button
+                                variant="danger"
+                                size="xs"
+                                leftIcon={<X className="w-3.5 h-3.5" />}
+                                onClick={() => {
+                                  setRejectModalAppId(app.applicationId);
+                                  setRejectReasonInput('');
+                                }}
+                              >
+                                Reject
+                              </Button>
+                            </>
+                          )}
+                          {app.status === 'approved' && (
+                            <span className="text-xs text-emerald-400 font-semibold flex items-center gap-1">
+                              <CheckCircle2 className="w-4 h-4" />
+                              <span>Live on Marketplace</span>
+                            </span>
+                          )}
+                          {app.status === 'rejected' && (
+                            <span className="text-xs text-red-400">
+                              Reason: {app.rejectionReason || 'Requirements not met'}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                        <div className="p-3 rounded-sm bg-obsidian-950 border border-ivory-100/10 space-y-1">
+                          <span className="text-[10px] uppercase tracking-wider text-ivory-300/60 block">
+                            Contact
+                          </span>
+                          <p className="text-ivory-100 tabular-nums">{app.phone}</p>
+                          <p className="text-ivory-300/75">{app.email}</p>
+                        </div>
+                        <div className="p-3 rounded-sm bg-obsidian-950 border border-ivory-100/10 space-y-1">
+                          <span className="text-[10px] uppercase tracking-wider text-ivory-300/60 block">
+                            Location
+                          </span>
+                          <p className="text-ivory-100">{app.address}</p>
+                          <p className="text-ivory-300/75">
+                            {app.city} {app.pincode && `• ${app.pincode}`}
+                          </p>
+                        </div>
+                        <div className="p-3 rounded-sm bg-obsidian-950 border border-ivory-100/10 space-y-1">
+                          <span className="text-[10px] uppercase tracking-wider text-ivory-300/60 block">
+                            Category &amp; Tax
+                          </span>
+                          <p className="text-ivory-100">
+                            {app.category || app.categories?.join(', ') || 'General'}
+                          </p>
+                          {app.gstNumber && (
+                            <p className="text-ivory-300/75 font-mono">GST: {app.gstNumber}</p>
+                          )}
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                  <p className="text-xs text-[#c7bfb0] italic">"{rev.comment}"</p>
-                  <p className="text-[10px] text-[#716b5e]">{new Date(rev.createdAt).toLocaleString()}</p>
+                  ))}
                 </div>
+              )}
+            </div>
+          )}
 
-                <div className="flex items-center gap-2 shrink-0">
-                  <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                    rev.status === 'approved'
-                      ? 'bg-emerald-500/20 text-emerald-400'
-                      : rev.status === 'flagged'
-                      ? 'bg-rose-500/20 text-rose-400'
-                      : 'bg-amber-500/20 text-amber-400'
-                  }`}>
-                    {rev.status}
-                  </span>
-                  {rev.status !== 'approved' && (
-                    <button
-                      onClick={() => moderateReview(rev.id, 'approved')}
-                      className="px-3 py-1 bg-emerald-600/30 text-emerald-300 hover:bg-emerald-600/50 rounded-lg text-xs font-semibold"
-                    >
-                      Approve
-                    </button>
-                  )}
-                  {rev.status !== 'flagged' && (
-                    <button
-                      onClick={() => moderateReview(rev.id, 'flagged')}
-                      className="px-3 py-1 bg-rose-950/60 text-rose-300 hover:bg-rose-950 rounded-lg text-xs font-semibold"
-                    >
-                      Flag / Hide
-                    </button>
-                  )}
+          {/* LOCAL SHOPS DIRECTORY */}
+          {activeTab === 'shops' && (
+            <div className="space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-heading text-xl text-ivory-50 uppercase tracking-wider">
+                    Local Shops Directory ({shops.length})
+                  </h2>
+                  <p className="text-xs text-ivory-300/70">
+                    Feature storefronts on home page, verify badges, or suspend listings.
+                  </p>
+                </div>
+                <div className="w-full sm:w-72">
+                  <Input
+                    type="text"
+                    leftIcon={<Search className="w-4 h-4" />}
+                    placeholder="Search shops, areas, categories..."
+                    value={shopSearch}
+                    onChange={(e) => setShopSearch(e.target.value)}
+                  />
                 </div>
               </div>
-            ))}
-          </div>
-        </div>
-      )}
 
-      {/* Reject Application Modal */}
-      {rejectModalAppId && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="max-w-md w-full bg-[#12141e] border border-[#2f3348] rounded-2xl p-6 space-y-4">
-            <h4 className="font-heading text-lg font-bold text-white">Reject Vendor Application</h4>
-            <p className="text-xs text-[#9a9486]">
-              Please provide a reason for rejection. The applicant will be notified.
-            </p>
-            <textarea
-              rows={3}
-              value={rejectReasonInput}
-              onChange={(e) => setRejectReasonInput(e.target.value)}
-              placeholder="e.g. Incomplete GST credentials or invalid address proof..."
-              className="w-full bg-[#181a26] border border-[#2c3042] rounded-xl p-3 text-xs text-white focus:outline-none focus:border-rose-500 resize-none"
-            />
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                onClick={() => setRejectModalAppId(null)}
-                className="px-4 py-2 rounded-xl text-xs text-[#9a9486] hover:text-white"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={async () => {
-                  await rejectVendorApplication(rejectModalAppId, rejectReasonInput);
-                  setRejectModalAppId(null);
-                }}
-                className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs"
-              >
-                Confirm Rejection
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 2: ORDERS MANAGEMENT */}
-      {activeTab === 'orders' && (
-        <div className="space-y-6 animate-in fade-in">
-          {/* Header & Filter Controls */}
-          <div className="flex flex-col md:flex-row items-center justify-between gap-4 p-4 rounded-2xl bg-[#12141e] border border-[#232738]">
-            <div className="relative w-full md:w-80">
-              <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#7f786a]" />
-              <input
-                type="text"
-                placeholder="Search Order ID, patron name, phone, PIN..."
-                value={orderSearch}
-                onChange={(e) => setOrderSearch(e.target.value)}
-                className="w-full bg-[#181a26] border border-[#2c3042] rounded-xl pl-10 pr-4 py-2.5 text-xs text-white placeholder-[#686255] focus:outline-none focus:border-[#d4af37]"
-              />
-            </div>
-
-            <div className="flex items-center gap-3 w-full md:w-auto overflow-x-auto pb-1 md:pb-0 scrollbar-none">
-              <span className="text-xs text-[#8e8777] whitespace-nowrap">Filter Status:</span>
-              <select
-                value={orderStatusFilter}
-                onChange={(e) => setOrderStatusFilter(e.target.value)}
-                className="bg-[#181a26] border border-[#2c3042] rounded-xl px-4 py-2.5 text-xs text-white focus:outline-none focus:border-[#d4af37]"
-              >
-                <option value="all">All ({orders.length})</option>
-                {ALL_ORDER_STATUSES.map((st) => (
-                  <option key={st} value={st}>
-                    {st} ({orders.filter((o) => o.orderStatus === st).length})
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {/* Orders List */}
-          {filteredOrders.length === 0 ? (
-            <div className="p-12 text-center rounded-2xl bg-[#12141e] border border-dashed border-[#232738] space-y-3">
-              <ShoppingBag className="w-10 h-10 text-[#686052] mx-auto" />
-              <h4 className="font-heading text-base font-bold text-white">No Orders Found</h4>
-              <p className="text-xs text-[#8e8777]">Try adjusting your search query or status filter.</p>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              {filteredOrders.map((order) => {
-                const isCod = order.paymentMethod === 'COD';
-                const isCodPending = isCod && order.paymentStatus === 'pending';
-
-                return (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                {filteredShopsList.map((shop) => (
                   <div
-                    key={order.orderId}
-                    className="p-6 rounded-2xl bg-[#12141e] border border-[#232738] hover:border-[#2f334a] transition-all space-y-4"
+                    key={shop.shopId}
+                    className="p-5 rounded-sm bg-obsidian-900 border border-ivory-100/10 flex flex-col justify-between space-y-4"
                   >
-                    {/* Top Row: Order ID, Patron, Status, Price */}
-                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-[#1f2231]">
-                      <div>
-                        <div className="flex items-center gap-3">
-                          <span className="font-mono text-base font-bold text-[#d4af37]">{order.orderId}</span>
-                          <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${
-                            order.orderStatus === 'Delivered'
-                              ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                              : order.orderStatus === 'Cancelled'
-                              ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30'
-                              : 'bg-[#d4af37]/20 text-[#d4af37] border border-[#d4af37]/30'
-                          }`}>
-                            {order.orderStatus}
-                          </span>
-                          <span className="px-2 py-0.5 rounded bg-[#1c1e2e] text-[10px] font-mono text-[#8e8777]">
-                            {order.paymentMethod} • {order.paymentStatus.toUpperCase()}
-                          </span>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-4 text-xs text-[#a0998c] mt-1.5">
-                          <span>Patron: <strong className="text-white">{order.customerName}</strong></span>
-                          <span>Phone: <a href={`tel:${order.phone}`} className="text-[#d4af37] hover:underline">{order.phone}</a></span>
-                          <span>Placed: {new Date(order.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span>
-                        </div>
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] uppercase tracking-[0.16em] text-gold-400 font-semibold truncate">
+                          {shop.category || 'Local Store'}
+                        </span>
+                        <StatusBadge label={shop.status || 'approved'} />
                       </div>
-
-                      {/* Financial Total & Actions */}
-                      <div className="flex items-center gap-3">
-                        <div className="text-right">
-                          <span className="text-[10px] text-[#8e8777] block">Order Total</span>
-                          <span className="font-heading text-lg font-bold text-[#d4af37]">
-                            ₹{order.totalAmount.toLocaleString('en-IN')}
-                          </span>
-                        </div>
-
-                        {/* Status Transition Button */}
-                        <button
-                          onClick={() => setStatusUpdateModal({
-                            order,
-                            newStatus: order.orderStatus,
-                            note: '',
-                            carrier: order.carrier || 'FashTag BTM Dispatch',
-                            trackingNumber: order.trackingNumber || `FT-LOG-${order.orderId.slice(-4)}`
-                          })}
-                          className="px-4 py-2 rounded-xl bg-[#1b1e2c] border border-[#2e334a] text-xs font-semibold text-[#f5f2eb] hover:border-[#d4af37] hover:text-[#d4af37] transition-all flex items-center gap-1.5"
-                        >
-                          <Truck className="w-3.5 h-3.5 text-[#d4af37]" />
-                          <span>Update Stage</span>
-                        </button>
-
-                        {/* Details Modal Button */}
-                        <button
-                          onClick={() => setSelectedOrderForDetails(order)}
-                          className="px-3 py-2 rounded-xl bg-[#1b1e2c] text-[#cfc7b8] hover:text-white transition-colors"
-                          title="View Full Order Details"
-                        >
-                          <Eye className="w-4 h-4" />
-                        </button>
-
-                        {/* Mark COD Paid Button if pending COD */}
-                        {isCodPending && (
-                          <button
-                            onClick={() => {
-                              if (window.confirm(`Mark COD payment of ₹${order.totalAmount} as COLLECTED for ${order.orderId}?`)) {
-                                updateOrderPaymentStatus(order.orderId, 'completed');
-                              }
-                            }}
-                            className="px-3 py-2 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 text-xs font-semibold hover:bg-emerald-500 hover:text-black transition-all"
-                          >
-                            Mark COD Paid
-                          </button>
-                        )}
+                      <h3 className="font-heading text-base font-bold text-ivory-50 mt-2">
+                        {shop.shopName}
+                      </h3>
+                      <p className="text-xs text-ivory-300/75 line-clamp-2 mt-1">
+                        {shop.description}
+                      </p>
+                      <div className="flex items-center gap-3 text-xs text-ivory-300/80 mt-3 tabular-nums">
+                        <span className="text-gold-400 font-semibold">★ {shop.rating}</span>
+                        <span>{shop.reviewCount} reviews</span>
+                        <span className="truncate">{shop.area || shop.city}</span>
                       </div>
                     </div>
 
-                    {/* Middle: Items & Shipping address snippet */}
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-                      <div className="space-y-2">
-                        <span className="text-[10px] text-[#8e8777] uppercase font-bold tracking-wider block">
-                          Ordered Items ({order.items.reduce((s, i) => s + i.quantity, 0)})
-                        </span>
-                        <div className="flex flex-wrap gap-2">
+                    <div className="pt-3 border-t border-ivory-100/10 space-y-2">
+                      <div className="grid grid-cols-2 gap-2">
+                        <Button
+                          variant={shop.status === 'suspended' ? 'secondary' : 'danger'}
+                          size="xs"
+                          onClick={() =>
+                            toggleShopStatus(
+                              shop.shopId,
+                              shop.status === 'approved' ? 'suspended' : 'approved'
+                            )
+                          }
+                        >
+                          {shop.status === 'suspended' ? 'Activate' : 'Suspend'}
+                        </Button>
+                        <Button
+                          variant={shop.featured ? 'primary' : 'outline'}
+                          size="xs"
+                          onClick={() => toggleShopFeatured(shop.shopId)}
+                        >
+                          {shop.featured ? 'Featured' : 'Feature'}
+                        </Button>
+                      </div>
+                      <a
+                        href={`#/shop/${shop.shopId}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 text-xs text-ivory-300 hover:text-gold-400 bg-obsidian-950 border border-ivory-100/10 rounded-sm transition-colors"
+                      >
+                        <span>Open Storefront</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* PRODUCTS & STOCK */}
+          {activeTab === 'products' && (
+            <div className="space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-heading text-xl text-ivory-50 uppercase tracking-wider">
+                    Catalog &amp; Availability ({filteredProductsList.length})
+                  </h2>
+                  <p className="text-xs text-ivory-300/70">
+                    Manage product inventory, availability states, visibility, or add new items.
+                  </p>
+                </div>
+                <div className="flex items-center gap-3">
+                  <div className="w-56">
+                    <Input
+                      type="text"
+                      leftIcon={<Search className="w-4 h-4" />}
+                      placeholder="Search catalog..."
+                      value={productSearch}
+                      onChange={(e) => setProductSearch(e.target.value)}
+                    />
+                  </div>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    leftIcon={<Plus className="w-4 h-4" />}
+                    onClick={() => setIsAddingProduct(!isAddingProduct)}
+                  >
+                    {isAddingProduct ? 'Cancel' : 'Add Product'}
+                  </Button>
+                </div>
+              </div>
+
+              {isAddingProduct && (
+                <form
+                  noValidate
+                  onSubmit={handleCreateProduct}
+                  className="p-6 rounded-sm bg-obsidian-900 border border-gold-400/35 space-y-4"
+                >
+                  <h3 className="font-heading text-sm uppercase tracking-wider text-gold-400">
+                    Add New Marketplace Product
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <Input
+                      label="Product Name *"
+                      required
+                      error={prodErrors.name}
+                      value={newProdName}
+                      onChange={(e) => {
+                        setNewProdName(e.target.value);
+                        if (prodErrors.name) setProdErrors((p) => ({ ...p, name: '' }));
+                      }}
+                    />
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px] uppercase tracking-[0.18em] text-ivory-300 font-medium">
+                        Category *
+                      </label>
+                      <select
+                        value={newProdCat}
+                        onChange={(e) => setNewProdCat(e.target.value)}
+                        className="w-full px-3.5 py-2.5 bg-obsidian-950 border border-ivory-100/15 rounded-sm text-sm text-ivory-50 outline-none"
+                      >
+                        {categoryOptions.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <Input
+                      label="Price (₹) *"
+                      type="number"
+                      min="1"
+                      required
+                      error={prodErrors.price}
+                      value={newProdPrice}
+                      onChange={(e) => {
+                        setNewProdPrice(Number(e.target.value));
+                        if (prodErrors.price) setProdErrors((p) => ({ ...p, price: '' }));
+                      }}
+                    />
+                    <Input
+                      label="Original Price (₹)"
+                      type="number"
+                      min="1"
+                      error={prodErrors.originalPrice}
+                      value={newProdOriginalPrice}
+                      onChange={(e) => {
+                        setNewProdOriginalPrice(Number(e.target.value));
+                        if (prodErrors.originalPrice)
+                          setProdErrors((p) => ({ ...p, originalPrice: '' }));
+                      }}
+                    />
+                    <Input
+                      label="Stock Units *"
+                      type="number"
+                      min="0"
+                      required
+                      error={prodErrors.stock}
+                      value={newProdStock}
+                      onChange={(e) => {
+                        setNewProdStock(Number(e.target.value));
+                        if (prodErrors.stock) setProdErrors((p) => ({ ...p, stock: '' }));
+                      }}
+                    />
+                    <Input
+                      label="Material / Specification"
+                      value={newProdFabric}
+                      onChange={(e) => setNewProdFabric(e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] uppercase tracking-[0.18em] text-ivory-300 font-medium">
+                        Product Image *
+                      </span>
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1 rounded-sm bg-obsidian-950 border border-gold-400/35 text-[11px] text-gold-400 cursor-pointer hover:bg-obsidian-800">
+                        <Upload className="w-3 h-3" />
+                        <span>Upload Image</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={(e) =>
+                            handleAdminImageUpload(
+                              e,
+                              (url) => {
+                                setNewProdImage(url);
+                                setProdErrors((p) => ({ ...p, image: '' }));
+                              },
+                              'Product Image'
+                            )
+                          }
+                          className="sr-only"
+                        />
+                      </label>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <div className="w-16 h-20 rounded-sm overflow-hidden border border-ivory-100/15 bg-obsidian-950 shrink-0">
+                        <ImageWithFallback
+                          src={newProdImage}
+                          alt="Product preview"
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                      <div className="flex-1">
+                        <Input
+                          type="url"
+                          required
+                          error={prodErrors.image}
+                          value={newProdImage}
+                          onChange={(e) => {
+                            setNewProdImage(e.target.value);
+                            if (prodErrors.image) setProdErrors((p) => ({ ...p, image: '' }));
+                          }}
+                          placeholder="https://images.unsplash.com/..."
+                        />
+                      </div>
+                    </div>
+                  </div>
+                  <Textarea
+                    label="Description"
+                    rows={2}
+                    value={newProdDesc}
+                    onChange={(e) => setNewProdDesc(e.target.value)}
+                  />
+                  <div className="flex items-center justify-between pt-2">
+                    <label className="flex items-center gap-2 text-xs text-ivory-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={newProdFeatured}
+                        onChange={(e) => setNewProdFeatured(e.target.checked)}
+                        className="accent-gold-500"
+                      />
+                      <span>Feature on Home Page</span>
+                    </label>
+                    <Button type="submit" variant="primary" size="sm">
+                      Publish Product
+                    </Button>
+                  </div>
+                </form>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                {filteredProductsList.map((p) => {
+                  const avail: ProductAvailability =
+                    p.availability || (p.stock > 0 ? 'Available' : 'Out of Stock');
+                  return (
+                    <div
+                      key={p.productId}
+                      className="rounded-sm bg-obsidian-900 border border-ivory-100/10 p-4 flex flex-col justify-between space-y-4"
+                    >
+                      <div className="flex items-start gap-3.5">
+                        <div className="w-16 h-20 rounded-sm overflow-hidden bg-obsidian-950 border border-ivory-100/10 shrink-0">
+                          <ImageWithFallback
+                            src={p.imageUrl}
+                            alt={p.productName}
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                        <div className="flex-1 min-w-0 space-y-1 text-xs">
+                          <span className="text-[10px] uppercase tracking-wider text-gold-400 font-semibold block truncate">
+                            {p.category}
+                          </span>
+                          <h3 className="font-heading text-sm font-bold text-ivory-50 truncate">
+                            {p.productName}
+                          </h3>
+                          <p className="text-gold-400 font-bold tabular-nums">
+                            ₹{p.price.toLocaleString('en-IN')}
+                          </p>
+                          {p.shopName && (
+                            <p className="text-[11px] text-ivory-300/60 truncate">{p.shopName}</p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="space-y-2 text-xs">
+                        <div className="flex items-center justify-between p-2.5 rounded-sm bg-obsidian-950 border border-ivory-100/10">
+                          <span className="text-ivory-300/70">Stock Units</span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateProductStock(p.productId, Math.max(0, p.stock - 1))
+                              }
+                              className="w-6 h-6 rounded-sm bg-obsidian-900 border border-ivory-100/15 text-ivory-100 font-bold cursor-pointer"
+                            >
+                              -
+                            </button>
+                            <span className="font-mono font-bold text-ivory-50 min-w-[24px] text-center tabular-nums">
+                              {p.stock}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => updateProductStock(p.productId, p.stock + 1)}
+                              className="w-6 h-6 rounded-sm bg-obsidian-900 border border-ivory-100/15 text-ivory-100 font-bold cursor-pointer"
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
+
+                        <select
+                          value={avail}
+                          onChange={(e) =>
+                            updateProductAvailability(
+                              p.productId,
+                              e.target.value as ProductAvailability
+                            )
+                          }
+                          aria-label={`Availability for ${p.productName}`}
+                          className="w-full px-3 py-1.5 bg-obsidian-950 border border-ivory-100/15 rounded-sm text-xs text-ivory-100 outline-none"
+                        >
+                          {AVAILABILITY_OPTIONS.map((opt) => (
+                            <option key={opt} value={opt}>
+                              {opt}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="pt-2 border-t border-ivory-100/10 flex items-center justify-between text-xs">
+                        <Button
+                          variant={p.active ? 'secondary' : 'ghost'}
+                          size="xs"
+                          onClick={() => toggleProductActive(p.productId)}
+                        >
+                          {p.active ? 'Visible' : 'Hidden'}
+                        </Button>
+                        <Button
+                          variant="danger"
+                          size="xs"
+                          leftIcon={<Trash2 className="w-3.5 h-3.5" />}
+                          onClick={() =>
+                            openConfirm(
+                              'Delete Product',
+                              `Permanently remove "${p.productName}" from the marketplace catalog?`,
+                              () => deleteProduct(p.productId),
+                              'Delete'
+                            )
+                          }
+                        >
+                          Delete
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* CATEGORIES CRUD */}
+          {activeTab === 'categories' && (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-heading text-xl text-ivory-50 uppercase tracking-wider">
+                    Marketplace Categories ({categories.length})
+                  </h2>
+                  <p className="text-xs text-ivory-300/70">
+                    Create, update, pause, or remove product &amp; storefront categories across LocalBiz.
+                  </p>
+                </div>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  leftIcon={<Plus className="w-4 h-4" />}
+                  onClick={handleOpenCreateCategory}
+                >
+                  Create Category
+                </Button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                {categories.map((cat) => (
+                  <div
+                    key={cat.id}
+                    className="rounded-sm bg-obsidian-900 border border-ivory-100/10 overflow-hidden flex flex-col justify-between"
+                  >
+                    <div className="aspect-[16/9] bg-obsidian-950 relative">
+                      <ImageWithFallback
+                        src={cat.imageUrl}
+                        alt={cat.name}
+                        fallbackType="category"
+                        className="w-full h-full object-cover"
+                      />
+                      <div className="absolute top-3 right-3">
+                        <StatusBadge
+                          label={cat.active ? 'Active' : 'Hidden'}
+                          tone={cat.active ? 'success' : 'neutral'}
+                        />
+                      </div>
+                    </div>
+                    <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
+                      <div>
+                        <h3 className="font-heading text-base font-bold text-ivory-50">
+                          {cat.name}
+                        </h3>
+                        <p className="text-xs text-ivory-300/75 mt-1 line-clamp-2">
+                          {cat.description}
+                        </p>
+                      </div>
+                      <div className="pt-3 border-t border-ivory-100/10 flex items-center justify-between gap-2">
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          onClick={() => updateCategory(cat.id, { active: !cat.active })}
+                        >
+                          {cat.active ? 'Disable' : 'Enable'}
+                        </Button>
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            leftIcon={<Edit3 className="w-3 h-3" />}
+                            onClick={() => handleOpenEditCategory(cat)}
+                          >
+                            Edit
+                          </Button>
+                          <Button
+                            variant="danger"
+                            size="xs"
+                            leftIcon={<Trash2 className="w-3 h-3" />}
+                            onClick={() =>
+                              openConfirm(
+                                'Delete Category',
+                                `Delete category "${cat.name}"? Existing products retain their label.`,
+                                () => deleteCategory(cat.id),
+                                'Delete'
+                              )
+                            }
+                          >
+                            Delete
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* REVIEWS MODERATION */}
+          {activeTab === 'reviews' && (
+            <div className="space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-heading text-xl text-ivory-50 uppercase tracking-wider">
+                    Customer Reviews Moderation ({reviews.length})
+                  </h2>
+                  <p className="text-xs text-ivory-300/70">
+                    Approve authentic feedback, flag inappropriate remarks, or remove entries.
+                  </p>
+                </div>
+                <div className="w-full sm:w-72">
+                  <Input
+                    type="text"
+                    leftIcon={<Search className="w-4 h-4" />}
+                    placeholder="Search reviews..."
+                    value={reviewSearch}
+                    onChange={(e) => setReviewSearch(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                {filteredReviewsList.map((rev) => (
+                  <div
+                    key={rev.id}
+                    className="p-4 rounded-sm bg-obsidian-900 border border-ivory-100/10 flex flex-col md:flex-row md:items-center justify-between gap-4"
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="font-bold text-ivory-50">{rev.customerName}</span>
+                        <span className="text-ivory-300/60">on</span>
+                        <span className="font-semibold text-gold-400">{rev.shopName}</span>
+                        <span className="text-gold-400 tabular-nums">({rev.rating}/5 ★)</span>
+                        {rev.isDemo && <StatusBadge label="Sample Review" tone="neutral" />}
+                      </div>
+                      <p className="text-xs text-ivory-200 italic">"{rev.comment}"</p>
+                      <p className="text-[10px] text-ivory-300/50">
+                        {new Date(rev.createdAt).toLocaleString('en-IN')}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <StatusBadge label={rev.status} />
+                      {rev.status !== 'approved' && (
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          onClick={() => moderateReview(rev.id, 'approved')}
+                        >
+                          Approve
+                        </Button>
+                      )}
+                      {rev.status !== 'flagged' && (
+                        <Button
+                          variant="danger"
+                          size="xs"
+                          onClick={() => moderateReview(rev.id, 'flagged')}
+                        >
+                          Flag
+                        </Button>
+                      )}
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() =>
+                          openConfirm(
+                            'Delete Review',
+                            'Permanently delete this review?',
+                            () => deleteReview(rev.id),
+                            'Delete'
+                          )
+                        }
+                        className="text-red-400 hover:text-red-300"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* REPORTED SHOPS & PRODUCTS */}
+          {activeTab === 'reports' && (
+            <div className="space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-heading text-xl text-ivory-50 uppercase tracking-wider">
+                    Reported Shops &amp; Products ({reports.length})
+                  </h2>
+                  <p className="text-xs text-ivory-300/70">
+                    Review customer safety reports and update moderation resolutions.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 overflow-x-auto">
+                  {(['all', 'open', 'reviewed', 'resolved', 'dismissed'] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setReportFilter(st)}
+                      className={`px-3 py-1.5 rounded-sm text-xs font-semibold uppercase tracking-wider cursor-pointer ${
+                        reportFilter === st
+                          ? 'bg-gold-500 text-obsidian-950'
+                          : 'bg-obsidian-900 border border-ivory-100/10 text-ivory-300'
+                      }`}
+                    >
+                      {st}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {filteredReportsList.length === 0 ? (
+                <EmptyState
+                  icon={<ShieldAlert className="w-6 h-6" />}
+                  title="No Reports in Queue"
+                  description="All flagged listings matching this filter have been addressed."
+                />
+              ) : (
+                <div className="space-y-4">
+                  {filteredReportsList.map((rep) => (
+                    <div
+                      key={rep.id}
+                      className="p-5 rounded-sm bg-obsidian-900 border border-ivory-100/10 space-y-3"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-xs text-gold-400 font-bold">
+                              {rep.id}
+                            </span>
+                            <StatusBadge
+                              label={rep.targetType === 'shop' ? 'Shop Report' : 'Product Report'}
+                              tone="info"
+                            />
+                            <StatusBadge label={rep.status} />
+                          </div>
+                          <h3 className="font-heading text-base font-bold text-ivory-50">
+                            {rep.targetName}
+                          </h3>
+                          <p className="text-xs text-ivory-200">
+                            Reason: <strong>{rep.reason}</strong>
+                          </p>
+                          <p className="text-xs text-ivory-300/75">{rep.details}</p>
+                          <p className="text-[11px] text-ivory-300/60">
+                            Reported by: {rep.reporterName}
+                            {rep.reporterEmail && ` (${rep.reporterEmail})`} •{' '}
+                            {new Date(rep.createdAt).toLocaleDateString('en-IN')}
+                          </p>
+                          {rep.adminNote && (
+                            <p className="text-xs text-gold-300 mt-1">
+                              Admin Note: {rep.adminNote}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            onClick={() =>
+                              setReportNoteModal({
+                                report: rep,
+                                status: rep.status === 'open' ? 'resolved' : rep.status,
+                                adminNote: rep.adminNote || '',
+                              })
+                            }
+                          >
+                            Review &amp; Resolve
+                          </Button>
+                          {rep.status !== 'dismissed' && (
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              onClick={() =>
+                                updateReportStatus(rep.id, 'dismissed', 'No policy violation found')
+                              }
+                            >
+                              Dismiss
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ORDERS (PRESERVED) */}
+          {activeTab === 'orders' && (
+            <div className="space-y-5">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-4 rounded-sm bg-obsidian-900 border border-ivory-100/10">
+                <div className="w-full md:w-80">
+                  <Input
+                    type="text"
+                    leftIcon={<Search className="w-4 h-4" />}
+                    placeholder="Order ID, customer name, phone, PIN..."
+                    value={orderSearch}
+                    onChange={(e) => setOrderSearch(e.target.value)}
+                  />
+                </div>
+                <select
+                  value={orderStatusFilter}
+                  onChange={(e) => setOrderStatusFilter(e.target.value)}
+                  className="bg-obsidian-950 border border-ivory-100/15 rounded-sm px-3.5 py-2.5 text-xs text-ivory-100 outline-none"
+                >
+                  <option value="all">All Statuses ({orders.length})</option>
+                  {ALL_ORDER_STATUSES.map((st) => (
+                    <option key={st} value={st}>
+                      {st} ({orders.filter((o) => o.orderStatus === st).length})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {filteredOrders.length === 0 ? (
+                <EmptyState
+                  icon={<ShoppingBag className="w-6 h-6" />}
+                  title="No Orders Found"
+                  description="Adjust search or order status filters."
+                />
+              ) : (
+                <div className="space-y-4">
+                  {filteredOrders.map((order) => {
+                    const isCodPending =
+                      order.paymentMethod === 'COD' && order.paymentStatus === 'pending';
+                    return (
+                      <div
+                        key={order.orderId}
+                        className="p-5 rounded-sm bg-obsidian-900 border border-ivory-100/10 space-y-4"
+                      >
+                        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-3 border-b border-ivory-100/10">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2.5">
+                              <span className="font-mono text-sm font-bold text-gold-400">
+                                {order.orderId}
+                              </span>
+                              <StatusBadge label={order.orderStatus} />
+                              <span className="font-mono text-[11px] text-ivory-300/70">
+                                {order.paymentMethod} • {order.paymentStatus.toUpperCase()}
+                              </span>
+                            </div>
+                            <p className="text-xs text-ivory-300/75 mt-1">
+                              {order.customerName} • {order.phone}
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2.5">
+                            <span className="font-heading text-base font-bold text-gold-400 tabular-nums mr-2">
+                              ₹{order.totalAmount.toLocaleString('en-IN')}
+                            </span>
+                            <Button
+                              variant="secondary"
+                              size="xs"
+                              leftIcon={<Truck className="w-3.5 h-3.5" />}
+                              onClick={() =>
+                                setStatusUpdateModal({
+                                  order,
+                                  newStatus: order.orderStatus,
+                                  note: '',
+                                  carrier: order.carrier || 'LocalBiz Express',
+                                  trackingNumber:
+                                    order.trackingNumber || `LB-LOG-${order.orderId.slice(-4)}`,
+                                })
+                              }
+                            >
+                              Update Stage
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="xs"
+                              leftIcon={<Eye className="w-3.5 h-3.5" />}
+                              onClick={() => setSelectedOrderForDetails(order)}
+                            >
+                              Details
+                            </Button>
+                            {isCodPending && (
+                              <Button
+                                variant="primary"
+                                size="xs"
+                                onClick={() =>
+                                  openConfirm(
+                                    'Mark COD Payment Collected',
+                                    `Mark Cash on Delivery amount ₹${order.totalAmount.toLocaleString(
+                                      'en-IN'
+                                    )} as paid for order ${order.orderId}?`,
+                                    () => updateOrderPaymentStatus(order.orderId, 'completed'),
+                                    'Mark Paid'
+                                  )
+                                }
+                              >
+                                Mark Paid
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap gap-2 text-xs">
                           {order.items.map((it, idx) => (
-                            <div key={idx} className="flex items-center gap-2 p-1.5 rounded-lg bg-[#171926] border border-[#212433]">
-                              <img src={it.imageUrl} alt={it.productName} className="w-8 h-10 object-cover rounded" />
-                              <div className="text-[11px]">
-                                <p className="text-white font-medium truncate max-w-[150px]">{it.productName}</p>
-                                <p className="text-[#8e8777]">{it.size} • {it.color} (x{it.quantity})</p>
+                            <div
+                              key={idx}
+                              className="flex items-center gap-2 p-2 rounded-sm bg-obsidian-950 border border-ivory-100/10"
+                            >
+                              <div className="w-8 h-10 rounded-sm overflow-hidden bg-obsidian-900 shrink-0">
+                                <ImageWithFallback
+                                  src={it.imageUrl}
+                                  alt={it.productName}
+                                  className="w-full h-full object-cover"
+                                />
+                              </div>
+                              <div>
+                                <p className="text-ivory-100 font-medium">{it.productName}</p>
+                                <p className="text-[11px] text-ivory-300/60 tabular-nums">
+                                  {it.size} • {it.color} × {it.quantity}
+                                </p>
                               </div>
                             </div>
                           ))}
                         </div>
                       </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
 
-                      <div className="space-y-1 text-[#9c9586]">
-                        <span className="text-[10px] text-[#8e8777] uppercase font-bold tracking-wider block">
-                          Delivery Destination
-                        </span>
-                        <p className="text-white font-medium">{order.shippingAddress.fullName}</p>
-                        <p>{order.shippingAddress.houseNumber}, {order.shippingAddress.street}</p>
-                        <p>{order.shippingAddress.city}, {order.shippingAddress.state} - {order.shippingAddress.pinCode}</p>
-                        {order.shippingAddress.deliveryInstructions && (
-                          <p className="text-[11px] text-[#d4af37] italic">Note: "{order.shippingAddress.deliveryInstructions}"</p>
+          {/* APPOINTMENTS (PRESERVED) */}
+          {activeTab === 'appointments' && (
+            <div className="space-y-5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 p-4 rounded-sm bg-obsidian-900 border border-ivory-100/10">
+                <Input
+                  type="text"
+                  leftIcon={<Search className="w-4 h-4" />}
+                  placeholder="Name, phone, or booking ID..."
+                  value={appointmentSearch}
+                  onChange={(e) => setAppointmentSearch(e.target.value)}
+                />
+                <select
+                  value={appointmentStatusFilter}
+                  onChange={(e) => setAppointmentStatusFilter(e.target.value)}
+                  className="bg-obsidian-950 border border-ivory-100/15 rounded-sm px-3.5 py-2.5 text-xs text-ivory-100 outline-none"
+                >
+                  <option value="all">All Statuses ({appointments.length})</option>
+                  <option value="confirmed">Confirmed</option>
+                  <option value="pending">Pending</option>
+                  <option value="cancelled">Cancelled</option>
+                  <option value="completed">Completed</option>
+                </select>
+                <input
+                  type="date"
+                  value={appointmentDateFilter}
+                  onChange={(e) => setAppointmentDateFilter(e.target.value)}
+                  className="bg-obsidian-950 border border-ivory-100/15 rounded-sm px-3.5 py-2.5 text-xs text-ivory-100 outline-none"
+                />
+              </div>
+
+              {filteredAppointments.length === 0 ? (
+                <EmptyState
+                  icon={<Calendar className="w-6 h-6" />}
+                  title="No Appointments Found"
+                  description="Adjust search or date filters."
+                />
+              ) : (
+                <div className="space-y-3">
+                  {filteredAppointments.map((app) => (
+                    <div
+                      key={app.bookingId}
+                      className="p-5 rounded-sm bg-obsidian-900 border border-ivory-100/10 flex flex-col md:flex-row md:items-center justify-between gap-4"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-xs font-bold text-gold-400">
+                            {app.bookingId}
+                          </span>
+                          <StatusBadge label={app.status} />
+                          <span className="text-xs text-ivory-300/70">
+                            ({app.shoppingCategory})
+                          </span>
+                        </div>
+                        <h3 className="font-heading text-base font-bold text-ivory-50">
+                          {app.customerName}
+                        </h3>
+                        <p className="text-xs text-ivory-300/75 tabular-nums flex items-center gap-3">
+                          <span className="flex items-center gap-1">
+                            <Clock className="w-3.5 h-3.5 text-gold-400" />
+                            <span>
+                              {app.appointmentDate} at {app.appointmentTime}
+                            </span>
+                          </span>
+                          <span>{app.visitorCount} Guests</span>
+                          <span>{app.phone}</span>
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          onClick={() => setSelectedAppointmentForDetails(app)}
+                        >
+                          Details
+                        </Button>
+                        {app.status !== 'confirmed' && (
+                          <Button
+                            variant="primary"
+                            size="xs"
+                            onClick={() => updateAppointmentStatus(app.bookingId, 'confirmed')}
+                          >
+                            Confirm
+                          </Button>
                         )}
+                        {app.status !== 'cancelled' && (
+                          <Button
+                            variant="danger"
+                            size="xs"
+                            onClick={() =>
+                              openConfirm(
+                                'Cancel Appointment',
+                                `Cancel store appointment ${app.bookingId} for ${app.customerName}?`,
+                                () => updateAppointmentStatus(app.bookingId, 'cancelled'),
+                                'Cancel Booking'
+                              )
+                            }
+                          >
+                            Cancel
+                          </Button>
+                        )}
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          onClick={() =>
+                            setRescheduleData({
+                              appointment: app,
+                              newDate: app.appointmentDate,
+                              newTime: app.appointmentTime,
+                            })
+                          }
+                        >
+                          Reschedule
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* COUPONS */}
+          {activeTab === 'coupons' && (
+            <div className="space-y-5">
+              <div className="flex items-center justify-between">
+                <h2 className="font-heading text-xl text-ivory-50 uppercase tracking-wider">
+                  Promotional Coupons ({coupons.length})
+                </h2>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  leftIcon={<Plus className="w-4 h-4" />}
+                  onClick={() => setIsAddingCoupon(!isAddingCoupon)}
+                >
+                  {isAddingCoupon ? 'Cancel' : 'Create Coupon'}
+                </Button>
+              </div>
+
+              {isAddingCoupon && (
+                <form
+                  noValidate
+                  onSubmit={handleCreateCouponSubmit}
+                  className="p-6 rounded-sm bg-obsidian-900 border border-gold-400/35 space-y-4"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <Input
+                      label="Coupon Code *"
+                      required
+                      error={couponErrors.code}
+                      value={couponCode}
+                      onChange={(e) => {
+                        setCouponCode(e.target.value.toUpperCase());
+                        if (couponErrors.code) setCouponErrors((p) => ({ ...p, code: '' }));
+                      }}
+                      placeholder="FESTIVE20"
+                    />
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px] uppercase tracking-[0.18em] text-ivory-300 font-medium">
+                        Discount Type
+                      </label>
+                      <select
+                        value={couponType}
+                        onChange={(e) => setCouponType(e.target.value as any)}
+                        className="w-full px-3.5 py-2.5 bg-obsidian-950 border border-ivory-100/15 rounded-sm text-sm text-ivory-50 outline-none"
+                      >
+                        <option value="percentage">Percentage (%)</option>
+                        <option value="fixed">Fixed Amount (₹)</option>
+                      </select>
+                    </div>
+                    <Input
+                      label={`Value (${couponType === 'percentage' ? '%' : '₹'}) *`}
+                      type="number"
+                      min="1"
+                      required
+                      error={couponErrors.value}
+                      value={couponValue}
+                      onChange={(e) => {
+                        setCouponValue(Number(e.target.value));
+                        if (couponErrors.value) setCouponErrors((p) => ({ ...p, value: '' }));
+                      }}
+                    />
+                    <Input
+                      label="Min Order (₹)"
+                      type="number"
+                      min="0"
+                      error={couponErrors.minOrder}
+                      value={couponMinOrder}
+                      onChange={(e) => {
+                        setCouponMinOrder(Number(e.target.value));
+                        if (couponErrors.minOrder)
+                          setCouponErrors((p) => ({ ...p, minOrder: '' }));
+                      }}
+                    />
+                    <Input
+                      label="Max Cap (₹)"
+                      type="number"
+                      min="0"
+                      value={couponMaxDiscount}
+                      onChange={(e) => setCouponMaxDiscount(Number(e.target.value))}
+                    />
+                    <Input
+                      label="Expiry Date"
+                      type="date"
+                      value={couponExpiry}
+                      onChange={(e) => setCouponExpiry(e.target.value)}
+                    />
+                  </div>
+                  <Input
+                    label="Description"
+                    value={couponDesc}
+                    onChange={(e) => setCouponDesc(e.target.value)}
+                    placeholder="10% Off on orders above ₹1,999"
+                  />
+                  <div className="flex justify-end gap-3">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setIsAddingCoupon(false);
+                        setCouponErrors({});
+                      }}
+                    >
+                      Cancel
+                    </Button>
+                    <Button type="submit" variant="primary" size="sm">
+                      Save Coupon
+                    </Button>
+                  </div>
+                </form>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {coupons.map((c) => (
+                  <div
+                    key={c.id}
+                    className="p-5 rounded-sm bg-obsidian-900 border border-ivory-100/10 flex flex-col justify-between space-y-3"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-sm font-bold text-gold-400 px-2 py-0.5 bg-obsidian-950 border border-gold-400/35 rounded-sm">
+                          {c.code}
+                        </span>
+                        <Button
+                          variant={c.active ? 'secondary' : 'ghost'}
+                          size="xs"
+                          onClick={() => toggleCouponActive(c.id)}
+                        >
+                          {c.active ? 'Active' : 'Disabled'}
+                        </Button>
+                      </div>
+                      <p className="text-xs text-ivory-100 font-medium mt-2">{c.description}</p>
+                      <p className="text-[11px] text-ivory-300/65 mt-1 tabular-nums">
+                        Min ₹{c.minOrderAmount} • Expires {c.expiryDate}
+                      </p>
+                    </div>
+                    <div className="flex items-center justify-between pt-2 border-t border-ivory-100/10 text-xs">
+                      <span className="text-[11px] text-ivory-300/60 tabular-nums">
+                        Used {c.usedCount || 0} times
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openConfirm(
+                            'Delete Coupon',
+                            `Delete promotional code ${c.code}?`,
+                            () => deleteCoupon(c.id),
+                            'Delete'
+                          )
+                        }
+                        className="text-red-400 hover:text-red-300 cursor-pointer"
+                        aria-label={`Delete coupon ${c.code}`}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* GALLERY */}
+          {activeTab === 'gallery' && (
+            <div className="space-y-5">
+              <div className="flex items-center justify-between">
+                <h2 className="font-heading text-xl text-ivory-50 uppercase tracking-wider">
+                  Showcase Gallery ({gallery.length})
+                </h2>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  leftIcon={<Plus className="w-4 h-4" />}
+                  onClick={() => setIsAddingGallery(!isAddingGallery)}
+                >
+                  {isAddingGallery ? 'Cancel' : 'Add Photo'}
+                </Button>
+              </div>
+
+              {isAddingGallery && (
+                <form
+                  noValidate
+                  onSubmit={handleCreateGalleryItem}
+                  className="p-5 rounded-sm bg-obsidian-900 border border-gold-400/35 space-y-4"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <Input
+                      label="Photo Title *"
+                      required
+                      error={galleryErrors.title}
+                      value={newGalTitle}
+                      onChange={(e) => {
+                        setNewGalTitle(e.target.value);
+                        if (galleryErrors.title) setGalleryErrors((p) => ({ ...p, title: '' }));
+                      }}
+                    />
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] uppercase tracking-[0.18em] text-ivory-300 font-medium">
+                          Gallery Image *
+                        </span>
+                        <label className="inline-flex items-center gap-1 text-[11px] text-gold-400 cursor-pointer hover:underline">
+                          <Upload className="w-3 h-3" />
+                          <span>Upload Image</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={(e) =>
+                              handleAdminImageUpload(
+                                e,
+                                (url) => {
+                                  setNewGalUrl(url);
+                                  setGalleryErrors((p) => ({ ...p, url: '' }));
+                                },
+                                'Gallery Photo'
+                              )
+                            }
+                            className="sr-only"
+                          />
+                        </label>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <div className="w-12 h-12 rounded-sm overflow-hidden border border-ivory-100/15 bg-obsidian-950 shrink-0">
+                          <ImageWithFallback
+                            src={newGalUrl}
+                            alt="Gallery preview"
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                        <div className="flex-1">
+                          <Input
+                            type="url"
+                            required
+                            error={galleryErrors.url}
+                            value={newGalUrl}
+                            onChange={(e) => {
+                              setNewGalUrl(e.target.value);
+                              if (galleryErrors.url) setGalleryErrors((p) => ({ ...p, url: '' }));
+                            }}
+                            placeholder="https://..."
+                          />
+                        </div>
                       </div>
                     </div>
                   </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* TAB 3: APPOINTMENT MANAGEMENT */}
-      {activeTab === 'appointments' && (
-        <div className="space-y-6 animate-in fade-in">
-          {/* Filter Bar */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 p-4 rounded-2xl bg-[#12141e] border border-[#232738]">
-            <div className="relative">
-              <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#7f786a]" />
-              <input
-                type="text"
-                placeholder="Search name, phone, or FT-BTM ID..."
-                value={appointmentSearch}
-                onChange={(e) => setAppointmentSearch(e.target.value)}
-                className="w-full bg-[#181a26] border border-[#2c3042] rounded-xl pl-10 pr-4 py-2 text-xs text-white placeholder-[#686255] focus:outline-none focus:border-[#d4af37]"
-              />
-            </div>
-
-            <div>
-              <select
-                value={appointmentStatusFilter}
-                onChange={(e) => setAppointmentStatusFilter(e.target.value)}
-                className="w-full bg-[#181a26] border border-[#2c3042] rounded-xl px-4 py-2 text-xs text-white focus:outline-none focus:border-[#d4af37]"
-              >
-                <option value="all">All Statuses ({appointments.length})</option>
-                <option value="confirmed">Confirmed Only</option>
-                <option value="pending">Pending Approval</option>
-                <option value="cancelled">Cancelled / Rejected</option>
-                <option value="completed">Completed</option>
-              </select>
-            </div>
-
-            <div>
-              <input
-                type="date"
-                value={appointmentDateFilter}
-                onChange={(e) => setAppointmentDateFilter(e.target.value)}
-                className="w-full bg-[#181a26] border border-[#2c3042] rounded-xl px-4 py-2 text-xs text-white focus:outline-none focus:border-[#d4af37]"
-              />
-            </div>
-          </div>
-
-          {/* Appointments Table */}
-          {filteredAppointments.length === 0 ? (
-            <div className="p-12 text-center rounded-2xl bg-[#12141e] border border-dashed border-[#232738] space-y-3">
-              <Calendar className="w-10 h-10 text-[#686052] mx-auto" />
-              <h4 className="font-heading text-base font-bold text-white">No Appointments Found</h4>
-              <p className="text-xs text-[#8e8777]">Try clearing your search query or date filter.</p>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {filteredAppointments.map((app) => (
-                <div
-                  key={app.bookingId}
-                  className="p-5 rounded-2xl bg-[#12141e] border border-[#232738] hover:border-[#2f334a] transition-all flex flex-col md:flex-row md:items-center justify-between gap-4"
-                >
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-xs font-bold text-[#d4af37]">{app.bookingId}</span>
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                        app.status === 'confirmed'
-                          ? 'bg-emerald-500/20 text-emerald-400'
-                          : app.status === 'pending'
-                          ? 'bg-amber-500/20 text-amber-400'
-                          : 'bg-rose-500/20 text-rose-400'
-                      }`}>
-                        {app.status}
-                      </span>
-                      <span className="text-xs text-[#9c9586]">({app.shoppingCategory})</span>
-                    </div>
-
-                    <h4 className="font-heading text-base font-bold text-white">
-                      {app.customerName}
-                    </h4>
-
-                    <div className="flex flex-wrap items-center gap-4 text-xs text-[#9c9586]">
-                      <span className="flex items-center gap-1">
-                        <Clock className="w-3.5 h-3.5 text-[#d4af37]" />
-                        <span>{app.appointmentDate} at {app.appointmentTime}</span>
-                      </span>
-                      <span>{app.visitorCount} Guest{app.visitorCount > 1 ? 's' : ''}</span>
-                      <a href={`tel:${app.phone}`} className="text-[#d4af37] hover:underline">{app.phone}</a>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => setSelectedAppointmentForDetails(app)}
-                      className="px-3.5 py-2 rounded-xl bg-[#1a1d2c] text-xs text-white hover:border-[#d4af37] border border-[#292e44]"
+                  <div className="flex justify-end gap-3">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setIsAddingGallery(false);
+                        setGalleryErrors({});
+                      }}
                     >
-                      Details
-                    </button>
-
-                    {app.status !== 'confirmed' && (
-                      <button
-                        onClick={() => updateAppointmentStatus(app.bookingId, 'confirmed')}
-                        className="px-3.5 py-2 rounded-xl bg-emerald-500 text-black text-xs font-bold hover:bg-emerald-400"
-                      >
-                        Confirm
-                      </button>
-                    )}
-
-                    {app.status !== 'cancelled' && (
-                      <button
-                        onClick={() => {
-                          if (window.confirm(`Cancel booking ${app.bookingId}?`)) {
-                            updateAppointmentStatus(app.bookingId, 'cancelled');
-                          }
-                        }}
-                        className="px-3 py-2 rounded-xl border border-rose-500/40 text-rose-400 text-xs hover:bg-rose-500/10"
-                      >
-                        Cancel
-                      </button>
-                    )}
-
-                    <button
-                      onClick={() => setRescheduleData({ appointment: app, newDate: app.appointmentDate, newTime: app.appointmentTime })}
-                      className="px-3 py-2 rounded-xl bg-[#1a1d2c] text-xs text-[#d4af37] hover:bg-[#d4af37] hover:text-black"
-                    >
-                      Reschedule
-                    </button>
+                      Cancel
+                    </Button>
+                    <Button type="submit" variant="primary" size="sm">
+                      Save Photo
+                    </Button>
                   </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+                </form>
+              )}
 
-      {/* TAB 4: PRODUCTS & STOCK MANAGEMENT */}
-      {activeTab === 'products' && (
-        <div className="space-y-6 animate-in fade-in">
-          <div className="flex items-center justify-between">
-            <div>
-              <h3 className="font-heading text-xl font-bold text-white">
-                Catalog & Inventory Management
-              </h3>
-              <p className="text-xs text-[#8f8879]">
-                Adjust live stock counts, pricing, sizes, and visibility across all categories.
-              </p>
-            </div>
-
-            <button
-              onClick={() => setIsAddingProduct(!isAddingProduct)}
-              className="px-5 py-2.5 rounded-full bg-[#d4af37] text-black font-bold text-xs uppercase tracking-wider flex items-center gap-1.5 hover:bg-[#e0c260] transition-colors"
-            >
-              <Plus className="w-4 h-4" />
-              <span>{isAddingProduct ? 'Cancel' : 'Add New Outfit'}</span>
-            </button>
-          </div>
-
-          {/* Add Product Form */}
-          {isAddingProduct && (
-            <form onSubmit={handleCreateProduct} className="p-6 rounded-2xl bg-[#141624] border border-[#2b3046] space-y-4 text-xs">
-              <h4 className="font-heading text-base font-bold text-white">Add New Fashion Product</h4>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                <div>
-                  <label className="block text-[#cfc7b7] mb-1 font-semibold">Product Name *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. Royal Oxford Linen Blazer"
-                    value={newProdName}
-                    onChange={(e) => setNewProdName(e.target.value)}
-                    className="w-full bg-[#1b1e2c] border border-[#2b2f42] rounded-xl px-4 py-2.5 text-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[#cfc7b7] mb-1 font-semibold">Category *</label>
-                  <select
-                    value={newProdCat}
-                    onChange={(e) => setNewProdCat(e.target.value as any)}
-                    className="w-full bg-[#1b1e2c] border border-[#2b2f42] rounded-xl px-4 py-2.5 text-white"
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                {gallery.map((g) => (
+                  <div
+                    key={g.imageId}
+                    className="relative aspect-square rounded-sm overflow-hidden border border-ivory-100/10 group bg-obsidian-950"
                   >
-                    <option value="Men's Fashion">Men's Fashion</option>
-                    <option value="Women's Fashion">Women's Fashion</option>
-                    <option value="Kids' Fashion">Kids' Fashion</option>
-                    <option value="Accessories">Accessories</option>
-                    <option value="Footwear">Footwear</option>
-                    <option value="Shirts & Jeans">Shirts & Jeans</option>
-                    <option value="Casual Wear">Casual Wear</option>
-                    <option value="Party Wear">Party Wear</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[#cfc7b7] mb-1 font-semibold">Price (₹ INR) *</label>
-                  <input
-                    type="number"
-                    required
-                    min="100"
-                    value={newProdPrice}
-                    onChange={(e) => setNewProdPrice(Number(e.target.value))}
-                    className="w-full bg-[#1b1e2c] border border-[#2b2f42] rounded-xl px-4 py-2.5 text-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[#cfc7b7] mb-1 font-semibold">Original Price / MRP (₹)</label>
-                  <input
-                    type="number"
-                    min="100"
-                    value={newProdOriginalPrice}
-                    onChange={(e) => setNewProdOriginalPrice(Number(e.target.value))}
-                    className="w-full bg-[#1b1e2c] border border-[#2b2f42] rounded-xl px-4 py-2.5 text-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[#cfc7b7] mb-1 font-semibold">Stock Quantity *</label>
-                  <input
-                    type="number"
-                    required
-                    min="0"
-                    value={newProdStock}
-                    onChange={(e) => setNewProdStock(Number(e.target.value))}
-                    className="w-full bg-[#1b1e2c] border border-[#2b2f42] rounded-xl px-4 py-2.5 text-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[#cfc7b7] mb-1 font-semibold">Fabric Type</label>
-                  <input
-                    type="text"
-                    value={newProdFabric}
-                    onChange={(e) => setNewProdFabric(e.target.value)}
-                    className="w-full bg-[#1b1e2c] border border-[#2b2f42] rounded-xl px-4 py-2.5 text-white"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[#cfc7b7] mb-1 font-semibold">Image URL *</label>
-                <input
-                  type="url"
-                  required
-                  placeholder="https://images.unsplash.com/photo-..."
-                  value={newProdImage}
-                  onChange={(e) => setNewProdImage(e.target.value)}
-                  className="w-full bg-[#1b1e2c] border border-[#2b2f42] rounded-xl px-4 py-2.5 text-white"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[#cfc7b7] mb-1 font-semibold">Description</label>
-                <textarea
-                  rows={2}
-                  value={newProdDesc}
-                  onChange={(e) => setNewProdDesc(e.target.value)}
-                  className="w-full bg-[#1b1e2c] border border-[#2b2f42] rounded-xl px-4 py-2.5 text-white"
-                />
-              </div>
-
-              <div className="flex items-center gap-6">
-                <label className="flex items-center gap-2 text-[#cfc7b7] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={newProdFeatured}
-                    onChange={(e) => setNewProdFeatured(e.target.checked)}
-                    className="accent-[#d4af37]"
-                  />
-                  <span>Mark as Featured Hero Pick</span>
-                </label>
-              </div>
-
-              <div className="flex justify-end gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setIsAddingProduct(false)}
-                  className="px-4 py-2 rounded-full border border-white/10 text-white"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-6 py-2 rounded-full bg-[#d4af37] text-black font-bold uppercase tracking-wider"
-                >
-                  Save Outfit
-                </button>
-              </div>
-            </form>
-          )}
-
-          {/* Products Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-            {products.map((p) => (
-              <div
-                key={p.productId}
-                className="rounded-2xl overflow-hidden bg-[#12141f] border border-[#232636] flex flex-col justify-between p-5 space-y-4"
-              >
-                <div className="flex items-start gap-4">
-                  <img src={p.imageUrl} alt={p.productName} className="w-20 h-24 object-cover rounded-xl bg-black" />
-                  <div className="flex-1 min-w-0 space-y-1 text-xs">
-                    <span className="px-2 py-0.5 rounded bg-black/60 text-[#d4af37] text-[10px] font-bold">
-                      {p.category}
-                    </span>
-                    <h4 className="font-heading text-sm font-bold text-white truncate">{p.productName}</h4>
-                    <p className="text-[#d4af37] font-bold">₹{p.price.toLocaleString('en-IN')}</p>
-                    <p className="text-[11px] text-[#8e8777]">Sizes: {p.sizes.join(', ')}</p>
-                  </div>
-                </div>
-
-                {/* Stock Controls */}
-                <div className="p-3 rounded-xl bg-[#181a26] flex items-center justify-between text-xs">
-                  <span className="text-[#8e8777]">Stock in BTM Store:</span>
-                  <div className="flex items-center gap-2">
+                    <ImageWithFallback
+                      src={g.imageUrl}
+                      alt={g.title}
+                      className="w-full h-full object-cover"
+                    />
                     <button
-                      onClick={() => updateProductStock(p.productId, Math.max(0, p.stock - 1))}
-                      className="w-7 h-7 rounded bg-[#202436] text-white font-bold flex items-center justify-center hover:bg-[#2b3048]"
-                    >
-                      -
-                    </button>
-                    <span className="font-mono font-bold text-white min-w-[24px] text-center">{p.stock}</span>
-                    <button
-                      onClick={() => updateProductStock(p.productId, p.stock + 1)}
-                      className="w-7 h-7 rounded bg-[#202436] text-white font-bold flex items-center justify-center hover:bg-[#2b3048]"
-                    >
-                      +
-                    </button>
-                  </div>
-                </div>
-
-                {/* Actions */}
-                <div className="pt-2 border-t border-[#1e2233] flex items-center justify-between text-xs">
-                  <button
-                    onClick={() => toggleProductActive(p.productId)}
-                    className={`px-3 py-1 rounded-full text-[10px] font-bold uppercase ${
-                      p.active ? 'bg-emerald-950 text-emerald-400' : 'bg-gray-800 text-gray-400'
-                    }`}
-                  >
-                    {p.active ? 'Active in Shop' : 'Hidden'}
-                  </button>
-
-                  <button
-                    onClick={() => {
-                      if (window.confirm(`Delete "${p.productName}"?`)) {
-                        deleteProduct(p.productId);
+                      type="button"
+                      onClick={() =>
+                        openConfirm(
+                          'Remove Gallery Photo',
+                          `Remove "${g.title}" from gallery?`,
+                          () => deleteGalleryItem(g.imageId),
+                          'Remove'
+                        )
                       }
-                    }}
-                    className="text-rose-400 hover:text-rose-300 p-1"
-                    title="Delete product"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* TAB 5: COUPONS & DISCOUNTS */}
-      {activeTab === 'coupons' && (
-        <div className="space-y-6 animate-in fade-in">
-          <div className="flex items-center justify-between">
-            <div>
-              <h3 className="font-heading text-xl font-bold text-white">
-                Promotional Coupons & Vouchers
-              </h3>
-              <p className="text-xs text-[#8f8879]">
-                Create discount codes for retail campaigns, new patrons, or festive sales.
-              </p>
-            </div>
-
-            <button
-              onClick={() => setIsAddingCoupon(!isAddingCoupon)}
-              className="px-5 py-2.5 rounded-full bg-[#d4af37] text-black font-bold text-xs uppercase tracking-wider flex items-center gap-1.5"
-            >
-              <Plus className="w-4 h-4" />
-              <span>{isAddingCoupon ? 'Cancel' : 'Create Coupon'}</span>
-            </button>
-          </div>
-
-          {/* Add Coupon Form */}
-          {isAddingCoupon && (
-            <form onSubmit={handleCreateCouponSubmit} className="p-6 rounded-2xl bg-[#141624] border border-[#2b3046] space-y-4 text-xs">
-              <h4 className="font-heading text-base font-bold text-white">Create New Promotional Code</h4>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div>
-                  <label className="block text-[#cfc7b7] mb-1 font-semibold">Coupon Code *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. FESTIVE20"
-                    value={couponCode}
-                    onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
-                    className="w-full bg-[#1b1e2c] border border-[#2b2f42] rounded-xl px-4 py-2.5 text-white font-mono uppercase"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[#cfc7b7] mb-1 font-semibold">Discount Type *</label>
-                  <select
-                    value={couponType}
-                    onChange={(e) => setCouponType(e.target.value as any)}
-                    className="w-full bg-[#1b1e2c] border border-[#2b2f42] rounded-xl px-4 py-2.5 text-white"
-                  >
-                    <option value="percentage">Percentage (%)</option>
-                    <option value="fixed">Fixed Amount (₹ INR)</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[#cfc7b7] mb-1 font-semibold">Value * ({couponType === 'percentage' ? '%' : '₹'})</label>
-                  <input
-                    type="number"
-                    required
-                    min="1"
-                    value={couponValue}
-                    onChange={(e) => setCouponValue(Number(e.target.value))}
-                    className="w-full bg-[#1b1e2c] border border-[#2b2f42] rounded-xl px-4 py-2.5 text-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[#cfc7b7] mb-1 font-semibold">Min Order Amount (₹)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={couponMinOrder}
-                    onChange={(e) => setCouponMinOrder(Number(e.target.value))}
-                    className="w-full bg-[#1b1e2c] border border-[#2b2f42] rounded-xl px-4 py-2.5 text-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[#cfc7b7] mb-1 font-semibold">Max Cap / Ceiling (₹)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={couponMaxDiscount}
-                    onChange={(e) => setCouponMaxDiscount(Number(e.target.value))}
-                    className="w-full bg-[#1b1e2c] border border-[#2b2f42] rounded-xl px-4 py-2.5 text-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[#cfc7b7] mb-1 font-semibold">Expiry Date</label>
-                  <input
-                    type="date"
-                    value={couponExpiry}
-                    onChange={(e) => setCouponExpiry(e.target.value)}
-                    className="w-full bg-[#1b1e2c] border border-[#2b2f42] rounded-xl px-4 py-2.5 text-white"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[#cfc7b7] mb-1 font-semibold">Description / Label</label>
-                <input
-                  type="text"
-                  placeholder="e.g. 10% Off on orders above ₹1,999"
-                  value={couponDesc}
-                  onChange={(e) => setCouponDesc(e.target.value)}
-                  className="w-full bg-[#1b1e2c] border border-[#2b2f42] rounded-xl px-4 py-2.5 text-white"
-                />
-              </div>
-
-              <div className="flex justify-end gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setIsAddingCoupon(false)}
-                  className="px-4 py-2 rounded-full border border-white/10 text-white"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-6 py-2 rounded-full bg-[#d4af37] text-black font-bold uppercase"
-                >
-                  Save Coupon
-                </button>
-              </div>
-            </form>
-          )}
-
-          {/* Coupons List */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {coupons.map((c) => (
-              <div
-                key={c.id}
-                className="p-5 rounded-2xl bg-[#12141f] border border-[#232636] flex flex-col justify-between space-y-3"
-              >
-                <div>
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono text-base font-bold text-[#d4af37] px-2 py-0.5 rounded bg-black/60 border border-[#d4af37]/40">
-                      {c.code}
-                    </span>
-                    <button
-                      onClick={() => toggleCouponActive(c.id)}
-                      className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                        c.active ? 'bg-emerald-500/20 text-emerald-400' : 'bg-gray-800 text-gray-400'
-                      }`}
+                      aria-label={`Remove ${g.title}`}
+                      className="absolute top-2 right-2 p-1.5 rounded-sm bg-obsidian-950/85 text-red-400 opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
                     >
-                      {c.active ? 'Active' : 'Disabled'}
+                      <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
-                  <p className="text-xs text-white font-medium mt-2">{c.description}</p>
-                  <p className="text-[11px] text-[#8e8777] mt-1">
-                    Min Cart: ₹{c.minOrderAmount} • Expiry: {c.expiryDate}
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* ADMIN PROFILE & STORE SETTINGS */}
+          {activeTab === 'settings' && (
+            <div className="space-y-6">
+              <form
+                noValidate
+                onSubmit={handleSaveAdminProfile}
+                className="p-6 rounded-sm bg-obsidian-900 border border-ivory-100/10 space-y-4"
+              >
+                <h2 className="font-heading text-lg font-bold text-ivory-50 uppercase tracking-wider">
+                  Admin Account Profile
+                </h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <Input
+                    label="Admin Name *"
+                    required
+                    error={adminProfileErrors.name}
+                    value={adminProfileForm.name}
+                    onChange={(e) => {
+                      setAdminProfileForm({ ...adminProfileForm, name: e.target.value });
+                      if (adminProfileErrors.name)
+                        setAdminProfileErrors((p) => ({ ...p, name: '' }));
+                    }}
+                  />
+                  <Input
+                    label="Admin Email *"
+                    type="email"
+                    required
+                    error={adminProfileErrors.email}
+                    value={adminProfileForm.email}
+                    onChange={(e) => {
+                      setAdminProfileForm({ ...adminProfileForm, email: e.target.value });
+                      if (adminProfileErrors.email)
+                        setAdminProfileErrors((p) => ({ ...p, email: '' }));
+                    }}
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <Button type="submit" variant="primary" size="sm">
+                    Update Admin Profile
+                  </Button>
+                </div>
+              </form>
+
+              <form
+                noValidate
+                onSubmit={handleSaveSettings}
+                className="p-6 rounded-sm bg-obsidian-900 border border-ivory-100/10 space-y-5"
+              >
+                <h2 className="font-heading text-lg font-bold text-ivory-50 uppercase tracking-wider">
+                  Marketplace &amp; Hub Configuration
+                </h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <Input
+                    label="Platform / Flagship Name"
+                    error={storeFormErrors.businessName}
+                    value={storeForm.businessName}
+                    onChange={(e) => {
+                      setStoreForm({ ...storeForm, businessName: e.target.value });
+                      if (storeFormErrors.businessName)
+                        setStoreFormErrors((p) => ({ ...p, businessName: '' }));
+                    }}
+                  />
+                  <Input
+                    label="Primary Support Phone"
+                    error={storeFormErrors.phone}
+                    value={storeForm.phone}
+                    onChange={(e) => {
+                      setStoreForm({ ...storeForm, phone: e.target.value });
+                      if (storeFormErrors.phone)
+                        setStoreFormErrors((p) => ({ ...p, phone: '' }));
+                    }}
+                  />
+                  <Input
+                    label="Free Delivery Threshold (₹)"
+                    type="number"
+                    error={storeFormErrors.freeShippingThreshold}
+                    value={storeForm.freeShippingThreshold}
+                    onChange={(e) => {
+                      setStoreForm({
+                        ...storeForm,
+                        freeShippingThreshold: Number(e.target.value),
+                      });
+                      if (storeFormErrors.freeShippingThreshold)
+                        setStoreFormErrors((p) => ({ ...p, freeShippingThreshold: '' }));
+                    }}
+                  />
+                  <Input
+                    label="Standard Delivery Fee (₹)"
+                    type="number"
+                    error={storeFormErrors.standardShippingFee}
+                    value={storeForm.standardShippingFee}
+                    onChange={(e) => {
+                      setStoreForm({
+                        ...storeForm,
+                        standardShippingFee: Number(e.target.value),
+                      });
+                      if (storeFormErrors.standardShippingFee)
+                        setStoreFormErrors((p) => ({ ...p, standardShippingFee: '' }));
+                    }}
+                  />
+                </div>
+                <Input
+                  label="Physical Support Address"
+                  value={storeForm.address}
+                  onChange={(e) => setStoreForm({ ...storeForm, address: e.target.value })}
+                />
+
+                {/* Blocked Appointment Dates */}
+                <div className="pt-3 border-t border-ivory-100/10 space-y-3">
+                  <span className="block text-[11px] uppercase tracking-[0.18em] text-ivory-300 font-medium">
+                    Blocked Appointment Dates
+                  </span>
+                  <div className="flex flex-wrap gap-2 items-center">
+                    <input
+                      type="date"
+                      value={newBlockedDate}
+                      onChange={(e) => setNewBlockedDate(e.target.value)}
+                      className="bg-obsidian-950 border border-ivory-100/15 rounded-sm px-3 py-2 text-xs text-ivory-100"
+                    />
+                    <Button variant="secondary" size="xs" onClick={handleAddBlockedDate}>
+                      Block Date
+                    </Button>
+                  </div>
+                  {storeForm.blockedDates.length > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      {storeForm.blockedDates.map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => handleRemoveBlockedDate(d)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-sm bg-obsidian-950 border border-ivory-100/15 text-xs text-ivory-200 hover:border-red-400 cursor-pointer"
+                        >
+                          <span className="tabular-nums">{d}</span>
+                          <X className="w-3 h-3 text-red-400" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex justify-end">
+                  <Button type="submit" variant="primary" size="sm">
+                    Save Store Configuration
+                  </Button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {/* DATABASE / SUPABASE */}
+          {activeTab === 'database' && (
+            <div className="p-6 rounded-sm bg-obsidian-900 border border-ivory-100/10 space-y-5 text-xs">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-heading text-lg font-bold text-ivory-50 flex items-center gap-2">
+                    <Database className="w-5 h-5 text-gold-400" />
+                    <span>Supabase PostgreSQL Marketplace Architecture</span>
+                  </h2>
+                  <p className="text-xs text-ivory-300/70 mt-0.5">
+                    Tables: profiles, categories, shops, products, offers, reviews, enquiries, appointments, orders
                   </p>
                 </div>
-
-                <div className="flex items-center justify-between pt-2 border-t border-[#1e2233] text-xs">
-                  <span className="text-[10px] text-[#8e8777]">Used: {c.usedCount || 0} times</span>
-                  <button
-                    onClick={() => {
-                      if (window.confirm(`Delete coupon ${c.code}?`)) {
-                        deleteCoupon(c.id);
-                      }
-                    }}
-                    className="text-rose-400 hover:text-rose-300"
+                <div className="flex flex-wrap items-center gap-2">
+                  <StatusBadge
+                    label={supabaseStatus.connected ? `Connected: ${SUPABASE_PROJECT_ID}` : 'Offline / Table Setup Needed'}
+                    tone={supabaseStatus.connected ? 'success' : 'warning'}
+                  />
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
+                    isLoading={isSyncingDb || isLoadingData}
+                    onClick={handleManualSync}
                   >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                    Sync Now
+                  </Button>
                 </div>
               </div>
-            ))}
-          </div>
-        </div>
-      )}
 
-      {/* TAB 6: STORE SETTINGS */}
-      {activeTab === 'store' && (
-        <form onSubmit={handleSaveSettings} className="space-y-6 animate-in fade-in">
-          <div className="p-6 rounded-2xl bg-[#12141e] border border-[#212433] space-y-6">
-            <h3 className="font-heading text-lg font-bold text-white">General Retail Information</h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-              <div>
-                <label className="block text-[#cfc7b7] mb-1 font-semibold">Store Brand Name</label>
-                <input
-                  type="text"
-                  value={storeForm.businessName}
-                  onChange={(e) => setStoreForm({ ...storeForm, businessName: e.target.value })}
-                  className="w-full bg-[#181a26] border border-[#2c3042] rounded-xl px-4 py-2.5 text-white"
-                />
+              <div className="p-4 rounded-sm bg-obsidian-950 border border-ivory-100/10 space-y-2">
+                <p className="text-ivory-300/80">
+                  API Endpoint:{' '}
+                  <code className="text-gold-400 font-mono">{SUPABASE_URL}</code>
+                </p>
+                <p className="text-ivory-300/65">
+                  Marketplace state syncs directly with your Supabase instance and reports live table status.
+                </p>
+                {(lastSyncError || supabaseStatus.error) && (
+                  <p className="text-amber-300 pt-1 flex items-center gap-1.5">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{lastSyncError || supabaseStatus.error}</span>
+                  </p>
+                )}
               </div>
 
-              <div>
-                <label className="block text-[#cfc7b7] mb-1 font-semibold">Primary Phone</label>
-                <input
-                  type="text"
-                  value={storeForm.phone}
-                  onChange={(e) => setStoreForm({ ...storeForm, phone: e.target.value })}
-                  className="w-full bg-[#181a26] border border-[#2c3042] rounded-xl px-4 py-2.5 text-white"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[#cfc7b7] mb-1 font-semibold">Free Delivery Order Threshold (₹)</label>
-                <input
-                  type="number"
-                  value={storeForm.freeShippingThreshold}
-                  onChange={(e) => setStoreForm({ ...storeForm, freeShippingThreshold: Number(e.target.value) })}
-                  className="w-full bg-[#181a26] border border-[#2c3042] rounded-xl px-4 py-2.5 text-white"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[#cfc7b7] mb-1 font-semibold">Standard Shipping Fee (₹)</label>
-                <input
-                  type="number"
-                  value={storeForm.standardShippingFee}
-                  onChange={(e) => setStoreForm({ ...storeForm, standardShippingFee: Number(e.target.value) })}
-                  className="w-full bg-[#181a26] border border-[#2c3042] rounded-xl px-4 py-2.5 text-white"
-                />
-              </div>
-            </div>
-
-            <div className="text-xs">
-              <label className="block text-[#cfc7b7] mb-1 font-semibold">Store Physical Address</label>
-              <input
-                type="text"
-                value={storeForm.address}
-                onChange={(e) => setStoreForm({ ...storeForm, address: e.target.value })}
-                className="w-full bg-[#181a26] border border-[#2c3042] rounded-xl px-4 py-2.5 text-white"
-              />
-            </div>
-          </div>
-
-          <div className="flex justify-end">
-            <button
-              type="submit"
-              className="px-6 py-2.5 rounded-full bg-[#d4af37] text-black font-bold text-xs uppercase tracking-wider"
-            >
-              Save Configuration
-            </button>
-          </div>
-        </form>
-      )}
-
-      {/* TAB 7: GALLERY MANAGEMENT */}
-      {activeTab === 'gallery' && (
-        <div className="space-y-6 animate-in fade-in">
-          <div className="flex items-center justify-between">
-            <h3 className="font-heading text-xl font-bold text-white">Gallery Media</h3>
-            <button
-              onClick={() => setIsAddingGallery(!isAddingGallery)}
-              className="px-5 py-2.5 rounded-full bg-[#d4af37] text-black font-bold text-xs uppercase"
-            >
-              {isAddingGallery ? 'Cancel' : 'Add Photo'}
-            </button>
-          </div>
-
-          {isAddingGallery && (
-            <form onSubmit={handleCreateGalleryItem} className="p-6 rounded-2xl bg-[#141624] border border-[#2b3046] space-y-4 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <input
-                  type="text"
-                  required
-                  placeholder="Photo Title"
-                  value={newGalTitle}
-                  onChange={(e) => setNewGalTitle(e.target.value)}
-                  className="w-full bg-[#1b1e2c] border border-[#2b2f42] rounded-xl px-4 py-2 text-white"
-                />
-                <input
-                  type="url"
-                  required
-                  placeholder="Image URL"
-                  value={newGalUrl}
-                  onChange={(e) => setNewGalUrl(e.target.value)}
-                  className="w-full bg-[#1b1e2c] border border-[#2b2f42] rounded-xl px-4 py-2 text-white"
-                />
-              </div>
-              <button type="submit" className="px-5 py-2 rounded-full bg-[#d4af37] text-black font-bold">
-                Save Photo
-              </button>
-            </form>
-          )}
-
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-            {gallery.map((g) => (
-              <div key={g.imageId} className="relative aspect-square rounded-xl overflow-hidden group">
-                <img src={g.imageUrl} alt={g.title} className="w-full h-full object-cover" />
-                <button
-                  onClick={() => deleteGalleryItem(g.imageId)}
-                  className="absolute top-2 right-2 p-1.5 rounded-full bg-black/70 text-rose-400 opacity-0 group-hover:opacity-100 transition-opacity"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* TAB 8: DATABASE / SUPABASE */}
-      {activeTab === 'database' && (
-        <div className="p-6 rounded-2xl bg-[#12141e] border border-[#232738] space-y-6 text-xs">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h3 className="font-heading text-lg font-bold text-white flex items-center gap-2">
-                <Database className="w-5 h-5 text-[#d4af37]" />
-                <span>Supabase PostgreSQL Marketplace Architecture</span>
-              </h3>
-              <p className="text-xs text-[#9a9486] mt-0.5">
-                Tables: <code className="text-[#d4af37]">profiles</code>, <code className="text-[#d4af37]">categories</code>, <code className="text-[#d4af37]">shops</code>, <code className="text-[#d4af37]">products</code>, <code className="text-[#d4af37]">offers</code>, <code className="text-[#d4af37]">reviews</code>, <code className="text-[#d4af37]">enquiries</code>, <code className="text-[#d4af37]">appointments</code>, <code className="text-[#d4af37]">orders</code>
-              </p>
-            </div>
-            <span className="px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-400 font-mono text-[11px] self-start sm:self-auto">
-              Project: {SUPABASE_PROJECT_ID}
-            </span>
-          </div>
-
-          <div className="p-4 rounded-xl bg-[#171926] space-y-2">
-            <p className="text-[#a0998c]">
-              API Endpoint: <code className="text-[#d4af37] font-mono">{SUPABASE_URL}</code>
-            </p>
-            <p className="text-[#8e8777]">
-              All marketplace vendor registrations, product catalogues, customer enquiries, reviews, and appointments are stored locally with offline resiliency and synchronized with your connected Supabase database.
-            </p>
-          </div>
-
-          <div className="space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <span className="font-semibold text-white">Full Marketplace SQL Migration (DDL, Indexes, RLS Policies & Seed Data):</span>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => {
-                    navigator.clipboard.writeText(SUPABASE_SCHEMA_SQL);
-                    setCopiedSql(true);
-                    setTimeout(() => setCopiedSql(false), 2000);
-                  }}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#202436] text-[#d4af37] hover:text-white border border-[#2d3246]"
-                >
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>{copiedSql ? 'Copied to Clipboard!' : 'Copy SQL Migration'}</span>
-                </button>
-              </div>
-            </div>
-
-            <pre className="p-4 rounded-xl bg-[#0d0e14] border border-[#202436] font-mono text-[11px] text-[#cfc7b7] overflow-x-auto max-h-80 leading-relaxed">
-              {SUPABASE_SCHEMA_SQL}
-            </pre>
-            <p className="text-[11px] text-[#8e8777]">
-              To execute: Open your Supabase Dashboard &gt; SQL Editor &gt; paste this script &gt; click Run. A copy is also saved to <code className="text-[#d4af37]">supabase-marketplace-migration.sql</code> in the project root.
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* Order Status Update Modal */}
-      {statusUpdateModal && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="max-w-md w-full bg-[#12141e] border border-[#2f3348] rounded-2xl p-6 space-y-5">
-            <div className="flex items-center justify-between border-b border-[#25283a] pb-3">
-              <div>
-                <span className="text-[10px] text-[#d4af37] font-mono font-bold uppercase">
-                  Update Logistics • {statusUpdateModal.order.orderId}
-                </span>
-                <h4 className="font-heading text-lg font-bold text-white">
-                  {statusUpdateModal.order.customerName}
-                </h4>
-              </div>
-              <button onClick={() => setStatusUpdateModal(null)} className="text-white/40 hover:text-white">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="space-y-4 text-xs">
-              <div>
-                <label className="block text-[#cfc7b7] mb-1 font-semibold">New Order Stage</label>
-                <select
-                  value={statusUpdateModal.newStatus}
-                  onChange={(e) => setStatusUpdateModal({ ...statusUpdateModal, newStatus: e.target.value as OrderStatus })}
-                  className="w-full bg-[#181a26] border border-[#2c3042] rounded-xl px-4 py-2.5 text-white"
-                >
-                  {ALL_ORDER_STATUSES.map((st) => (
-                    <option key={st} value={st}>{st}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-[#cfc7b7] mb-1 font-semibold">Courier / Dispatch Partner</label>
-                <input
-                  type="text"
-                  value={statusUpdateModal.carrier}
-                  onChange={(e) => setStatusUpdateModal({ ...statusUpdateModal, carrier: e.target.value })}
-                  placeholder="e.g. FashTag BTM Express / BlueDart"
-                  className="w-full bg-[#181a26] border border-[#2c3042] rounded-xl px-4 py-2.5 text-white"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[#cfc7b7] mb-1 font-semibold">Tracking Number</label>
-                <input
-                  type="text"
-                  value={statusUpdateModal.trackingNumber}
-                  onChange={(e) => setStatusUpdateModal({ ...statusUpdateModal, trackingNumber: e.target.value })}
-                  placeholder="e.g. FT-EXP-9841266"
-                  className="w-full bg-[#181a26] border border-[#2c3042] rounded-xl px-4 py-2.5 text-white font-mono"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[#cfc7b7] mb-1 font-semibold">Status Update Note for Customer</label>
-                <input
-                  type="text"
-                  value={statusUpdateModal.note}
-                  onChange={(e) => setStatusUpdateModal({ ...statusUpdateModal, note: e.target.value })}
-                  placeholder="e.g. Dispatched from BTM 1st Stage store hub"
-                  className="w-full bg-[#181a26] border border-[#2c3042] rounded-xl px-4 py-2.5 text-white"
-                />
-              </div>
-            </div>
-
-            <div className="pt-3 border-t border-[#25283a] flex items-center justify-end gap-3">
-              <button
-                type="button"
-                onClick={() => setStatusUpdateModal(null)}
-                className="px-4 py-2 rounded-full border border-white/10 text-xs text-white"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleExecuteOrderStatusUpdate}
-                className="px-5 py-2 rounded-full bg-[#d4af37] text-black font-bold text-xs"
-              >
-                Apply Stage
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Order Details Modal */}
-      {selectedOrderForDetails && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="max-w-xl w-full bg-[#12141e] border border-[#2f3348] rounded-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-[#25283a] pb-3">
-              <div>
-                <span className="text-[10px] text-[#d4af37] font-mono font-bold uppercase">
-                  Order Invoice & Parcel Breakdown
-                </span>
-                <h4 className="font-heading text-lg font-bold text-white">
-                  {selectedOrderForDetails.orderId}
-                </h4>
-              </div>
-              <button onClick={() => setSelectedOrderForDetails(null)} className="text-white/40 hover:text-white">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="space-y-3 text-xs">
-              <div className="p-3 rounded-xl bg-[#171926] space-y-1">
-                <p><strong className="text-white">Patron:</strong> {selectedOrderForDetails.customerName}</p>
-                <p><strong className="text-white">Phone:</strong> {selectedOrderForDetails.phone}</p>
-                <p><strong className="text-white">Email:</strong> {selectedOrderForDetails.email}</p>
-                <p><strong className="text-white">Delivery Address:</strong> {selectedOrderForDetails.shippingAddress.houseNumber}, {selectedOrderForDetails.shippingAddress.street}, {selectedOrderForDetails.shippingAddress.city} - {selectedOrderForDetails.shippingAddress.pinCode}</p>
-              </div>
-
-              <div className="space-y-2">
-                <span className="font-semibold text-white block">Items:</span>
-                {selectedOrderForDetails.items.map((it, i) => (
-                  <div key={i} className="flex items-center justify-between p-2 rounded-lg bg-[#171926]">
-                    <span>{it.productName} ({it.size}, {it.color}) x {it.quantity}</span>
-                    <span className="font-mono text-[#d4af37]">₹{(it.price * it.quantity).toLocaleString('en-IN')}</span>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
+                {[
+                  { name: 'shops', ok: supabaseStatus.shopsTableExists },
+                  { name: 'products', ok: supabaseStatus.productsTableExists },
+                  { name: 'categories', ok: supabaseStatus.categoriesTableExists },
+                  { name: 'orders', ok: supabaseStatus.ordersTableExists },
+                  { name: 'appointments', ok: supabaseStatus.appointmentsTableExists },
+                  { name: 'vendor_apps', ok: supabaseStatus.vendorAppsTableExists },
+                  { name: 'enquiries', ok: supabaseStatus.enquiriesTableExists },
+                  { name: 'reviews', ok: supabaseStatus.reviewsTableExists },
+                  { name: 'offers', ok: supabaseStatus.offersTableExists },
+                  { name: 'coupons', ok: supabaseStatus.couponsTableExists },
+                  { name: 'favourites', ok: supabaseStatus.favouritesTableExists },
+                ].map((tbl) => (
+                  <div
+                    key={tbl.name}
+                    className="p-2.5 rounded-sm bg-obsidian-950 border border-ivory-100/10 flex items-center justify-between gap-2"
+                  >
+                    <span className="font-mono text-[11px] text-ivory-200">{tbl.name}</span>
+                    <StatusBadge
+                      label={tbl.ok ? 'Ready' : 'Check'}
+                      tone={tbl.ok ? 'success' : 'warning'}
+                    />
                   </div>
                 ))}
               </div>
 
-              <div className="pt-2 border-t border-[#25283a] space-y-1 text-right">
-                <p className="text-[#8e8777]">Subtotal: ₹{selectedOrderForDetails.subtotal.toLocaleString('en-IN')}</p>
-                {selectedOrderForDetails.discount > 0 && (
-                  <p className="text-rose-400">Discount: -₹{selectedOrderForDetails.discount.toLocaleString('en-IN')}</p>
-                )}
-                <p className="text-[#8e8777]">Delivery: {selectedOrderForDetails.deliveryCharge === 0 ? 'FREE' : `₹${selectedOrderForDetails.deliveryCharge}`}</p>
-                <p className="text-base font-bold text-[#d4af37]">Total: ₹{selectedOrderForDetails.totalAmount.toLocaleString('en-IN')}</p>
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-ivory-100">
+                    Marketplace SQL Migration Script
+                  </span>
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    leftIcon={<Copy className="w-3.5 h-3.5" />}
+                    onClick={() => {
+                      navigator.clipboard.writeText(SUPABASE_SCHEMA_SQL);
+                      setCopiedSql(true);
+                      setTimeout(() => setCopiedSql(false), 2000);
+                    }}
+                  >
+                    {copiedSql ? 'Copied SQL' : 'Copy SQL Migration'}
+                  </Button>
+                </div>
+                <pre className="p-4 rounded-sm bg-obsidian-950 border border-ivory-100/10 font-mono text-[11px] text-ivory-200 overflow-x-auto max-h-80 leading-relaxed">
+                  {SUPABASE_SCHEMA_SQL}
+                </pre>
               </div>
             </div>
+          )}
+        </main>
+      </div>
 
-            <div className="pt-3 border-t border-[#25283a] flex justify-end">
-              <button
-                onClick={() => setSelectedOrderForDetails(null)}
-                className="px-5 py-2 rounded-full bg-[#1b1e2c] text-xs text-white"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Appointment Details Modal */}
-      {selectedAppointmentForDetails && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="max-w-md w-full bg-[#12141e] border border-[#2f3348] rounded-2xl p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-[#25283a] pb-3">
-              <div>
-                <span className="text-[10px] text-[#d4af37] font-mono font-bold uppercase">
-                  Booking Slip • {selectedAppointmentForDetails.bookingId}
-                </span>
-                <h4 className="font-heading text-lg font-bold text-white">
-                  {selectedAppointmentForDetails.customerName}
-                </h4>
-              </div>
-              <button onClick={() => setSelectedAppointmentForDetails(null)} className="text-white/40 hover:text-white">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="space-y-2 text-xs text-[#a0998c]">
-              <p><strong className="text-white">Date & Time:</strong> {selectedAppointmentForDetails.appointmentDate} at {selectedAppointmentForDetails.appointmentTime}</p>
-              <p><strong className="text-white">Category:</strong> {selectedAppointmentForDetails.shoppingCategory}</p>
-              <p><strong className="text-white">Party Size:</strong> {selectedAppointmentForDetails.visitorCount} Person(s)</p>
-              <p><strong className="text-white">Contact Phone:</strong> {selectedAppointmentForDetails.phone}</p>
-              {selectedAppointmentForDetails.additionalRequirements && (
-                <p><strong className="text-white">Notes:</strong> "{selectedAppointmentForDetails.additionalRequirements}"</p>
-              )}
-            </div>
-
-            <div className="pt-3 border-t border-[#25283a] flex justify-end">
-              <button
-                onClick={() => setSelectedAppointmentForDetails(null)}
-                className="px-5 py-2 rounded-full bg-[#1b1e2c] text-xs text-white"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Reschedule Modal */}
-      {rescheduleData && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="max-w-md w-full bg-[#12141e] border border-[#2f3348] rounded-2xl p-6 space-y-5">
-            <div className="flex items-center justify-between border-b border-[#25283a] pb-3">
-              <div>
-                <span className="text-[10px] text-[#d4af37] font-mono font-bold uppercase">
-                  Reschedule {rescheduleData.appointment.bookingId}
-                </span>
-                <h4 className="font-heading text-lg font-bold text-white">
-                  {rescheduleData.appointment.customerName}
-                </h4>
-              </div>
-              <button onClick={() => setRescheduleData(null)} className="text-white/40 hover:text-white">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="space-y-4 text-xs">
-              <div>
-                <label className="block text-[#cfc7b7] mb-1 font-semibold">New Appointment Date</label>
+      {/* Category Modal */}
+      <Modal
+        isOpen={isCategoryModalOpen}
+        onClose={() => setIsCategoryModalOpen(false)}
+        title={editingCategory ? 'Edit Category' : 'Create Marketplace Category'}
+      >
+        <form noValidate onSubmit={handleSaveCategory} className="space-y-4">
+          <Input
+            label="Category Name *"
+            required
+            error={catErrors.name}
+            value={categoryForm.name}
+            onChange={(e) => {
+              setCategoryForm({ ...categoryForm, name: e.target.value });
+              if (catErrors.name) setCatErrors((p) => ({ ...p, name: '' }));
+            }}
+            placeholder="e.g. Organic Groceries"
+          />
+          <Textarea
+            label="Short Description"
+            rows={2}
+            value={categoryForm.description}
+            onChange={(e) =>
+              setCategoryForm({ ...categoryForm, description: e.target.value })
+            }
+          />
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] uppercase tracking-[0.18em] text-ivory-300 font-medium">
+                Cover Image *
+              </span>
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-gold-400 cursor-pointer hover:underline">
+                <Upload className="w-3 h-3" />
+                <span>Upload File</span>
                 <input
-                  type="date"
-                  min={todayYMD}
-                  value={rescheduleData.newDate}
-                  onChange={(e) => setRescheduleData({ ...rescheduleData, newDate: e.target.value })}
-                  className="w-full bg-[#181a26] border border-[#2c3042] rounded-xl px-4 py-2.5 text-white"
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) =>
+                    handleAdminImageUpload(
+                      e,
+                      (url) => {
+                        setCategoryForm((prev) => ({ ...prev, imageUrl: url }));
+                        setCatErrors((p) => ({ ...p, imageUrl: '' }));
+                      },
+                      'Category Cover'
+                    )
+                  }
+                  className="sr-only"
+                />
+              </label>
+            </div>
+            <div className="flex items-center gap-3">
+              <div className="w-20 h-14 rounded-sm overflow-hidden border border-ivory-100/15 bg-obsidian-950 shrink-0">
+                <ImageWithFallback
+                  src={categoryForm.imageUrl}
+                  alt="Category preview"
+                  fallbackType="category"
+                  className="w-full h-full object-cover"
                 />
               </div>
-
-              <div>
-                <label className="block text-[#cfc7b7] mb-1 font-semibold">New Appointment Time</label>
-                <select
-                  value={rescheduleData.newTime}
-                  onChange={(e) => setRescheduleData({ ...rescheduleData, newTime: e.target.value })}
-                  className="w-full bg-[#181a26] border border-[#2c3042] rounded-xl px-4 py-2.5 text-white"
-                >
-                  <option value="10:30 AM">10:30 AM</option>
-                  <option value="11:30 AM">11:30 AM</option>
-                  <option value="12:30 PM">12:30 PM (Sat/Sun/Mon-Thu)</option>
-                  <option value="03:00 PM">03:00 PM</option>
-                  <option value="04:00 PM">04:00 PM</option>
-                  <option value="05:00 PM">05:00 PM</option>
-                  <option value="06:00 PM">06:00 PM</option>
-                  <option value="07:00 PM">07:00 PM</option>
-                  <option value="08:00 PM">08:00 PM</option>
-                  <option value="09:00 PM">09:00 PM</option>
-                </select>
+              <div className="flex-1">
+                <Input
+                  type="url"
+                  error={catErrors.imageUrl}
+                  value={categoryForm.imageUrl}
+                  onChange={(e) => {
+                    setCategoryForm({ ...categoryForm, imageUrl: e.target.value });
+                    if (catErrors.imageUrl) setCatErrors((p) => ({ ...p, imageUrl: '' }));
+                  }}
+                />
               </div>
             </div>
+          </div>
+          <label className="flex items-center gap-2 text-xs text-ivory-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={categoryForm.active}
+              onChange={(e) =>
+                setCategoryForm({ ...categoryForm, active: e.target.checked })
+              }
+              className="accent-gold-500"
+            />
+            <span>Active on Public Marketplace</span>
+          </label>
+          <div className="flex justify-end gap-3 pt-2">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setIsCategoryModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" size="sm">
+              {editingCategory ? 'Update Category' : 'Save Category'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
 
-            <div className="pt-3 border-t border-[#25283a] flex items-center justify-end gap-3">
-              <button
-                type="button"
-                onClick={() => setRescheduleData(null)}
-                className="px-4 py-2 rounded-full border border-white/10 text-xs text-white"
+      {/* Report Review Modal */}
+      <Modal
+        isOpen={Boolean(reportNoteModal)}
+        onClose={() => setReportNoteModal(null)}
+        title="Moderate Report"
+        subtitle={reportNoteModal?.report.targetName}
+      >
+        {reportNoteModal && (
+          <div className="space-y-4">
+            <div className="space-y-1.5">
+              <label className="block text-[11px] uppercase tracking-[0.18em] text-ivory-300 font-medium">
+                Resolution Status
+              </label>
+              <select
+                value={reportNoteModal.status}
+                onChange={(e) =>
+                  setReportNoteModal({
+                    ...reportNoteModal,
+                    status: e.target.value as MarketplaceReport['status'],
+                  })
+                }
+                className="w-full px-3.5 py-2.5 bg-obsidian-950 border border-ivory-100/15 rounded-sm text-sm text-ivory-50 outline-none"
               >
+                <option value="open">Open</option>
+                <option value="reviewed">Under Review</option>
+                <option value="resolved">Resolved</option>
+                <option value="dismissed">Dismissed</option>
+              </select>
+            </div>
+            <Textarea
+              label="Moderator Note"
+              rows={3}
+              value={reportNoteModal.adminNote}
+              onChange={(e) =>
+                setReportNoteModal({ ...reportNoteModal, adminNote: e.target.value })
+              }
+              placeholder="Document action taken..."
+            />
+            <div className="flex justify-end gap-3">
+              <Button variant="ghost" size="sm" onClick={() => setReportNoteModal(null)}>
                 Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleExecuteReschedule}
-                className="px-5 py-2 rounded-full bg-[#d4af37] text-black font-bold text-xs"
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  updateReportStatus(
+                    reportNoteModal.report.id,
+                    reportNoteModal.status,
+                    reportNoteModal.adminNote
+                  );
+                  setReportNoteModal(null);
+                }}
               >
-                Save New Slot
-              </button>
+                Save Resolution
+              </Button>
             </div>
           </div>
+        )}
+      </Modal>
+
+      {/* Reject Application Modal */}
+      <Modal
+        isOpen={Boolean(rejectModalAppId)}
+        onClose={() => setRejectModalAppId(null)}
+        title="Reject Shop Owner Application"
+      >
+        <div className="space-y-4">
+          <Textarea
+            label="Reason for Rejection"
+            rows={3}
+            value={rejectReasonInput}
+            onChange={(e) => setRejectReasonInput(e.target.value)}
+            placeholder="e.g. Missing GST or storefront verification details..."
+          />
+          <div className="flex justify-end gap-3">
+            <Button variant="ghost" size="sm" onClick={() => setRejectModalAppId(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              onClick={async () => {
+                if (rejectModalAppId) {
+                  await rejectVendorApplication(rejectModalAppId, rejectReasonInput);
+                }
+                setRejectModalAppId(null);
+              }}
+            >
+              Confirm Rejection
+            </Button>
+          </div>
         </div>
-      )}
+      </Modal>
+
+      {/* Order Status Modal */}
+      <Modal
+        isOpen={Boolean(statusUpdateModal)}
+        onClose={() => setStatusUpdateModal(null)}
+        title={statusUpdateModal ? `Update Order • ${statusUpdateModal.order.orderId}` : ''}
+      >
+        {statusUpdateModal && (
+          <div className="space-y-4">
+            <div className="space-y-1.5">
+              <label className="block text-[11px] uppercase tracking-[0.18em] text-ivory-300 font-medium">
+                Order Stage
+              </label>
+              <select
+                value={statusUpdateModal.newStatus}
+                onChange={(e) =>
+                  setStatusUpdateModal({
+                    ...statusUpdateModal,
+                    newStatus: e.target.value as OrderStatus,
+                  })
+                }
+                className="w-full px-3.5 py-2.5 bg-obsidian-950 border border-ivory-100/15 rounded-sm text-sm text-ivory-50 outline-none"
+              >
+                {ALL_ORDER_STATUSES.map((st) => (
+                  <option key={st} value={st}>
+                    {st}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <Input
+              label="Courier Partner"
+              value={statusUpdateModal.carrier}
+              onChange={(e) =>
+                setStatusUpdateModal({ ...statusUpdateModal, carrier: e.target.value })
+              }
+            />
+            <Input
+              label="Tracking Number"
+              value={statusUpdateModal.trackingNumber}
+              onChange={(e) =>
+                setStatusUpdateModal({
+                  ...statusUpdateModal,
+                  trackingNumber: e.target.value,
+                })
+              }
+            />
+            <Input
+              label="Status Note"
+              value={statusUpdateModal.note}
+              onChange={(e) =>
+                setStatusUpdateModal({ ...statusUpdateModal, note: e.target.value })
+              }
+            />
+            <div className="flex justify-end gap-3 pt-2">
+              <Button variant="ghost" size="sm" onClick={() => setStatusUpdateModal(null)}>
+                Cancel
+              </Button>
+              <Button variant="primary" size="sm" onClick={handleExecuteOrderStatusUpdate}>
+                Apply Stage
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Order Details Modal */}
+      <Modal
+        isOpen={Boolean(selectedOrderForDetails)}
+        onClose={() => setSelectedOrderForDetails(null)}
+        title={selectedOrderForDetails?.orderId}
+        subtitle={selectedOrderForDetails?.customerName}
+      >
+        {selectedOrderForDetails && (
+          <div className="space-y-4 text-xs">
+            <div className="p-3 rounded-sm bg-obsidian-950 border border-ivory-100/10 space-y-1">
+              <p>
+                <strong className="text-ivory-100">Phone:</strong> {selectedOrderForDetails.phone}
+              </p>
+              <p>
+                <strong className="text-ivory-100">Email:</strong> {selectedOrderForDetails.email}
+              </p>
+              <p>
+                <strong className="text-ivory-100">Address:</strong>{' '}
+                {selectedOrderForDetails.shippingAddress.houseNumber},{' '}
+                {selectedOrderForDetails.shippingAddress.street},{' '}
+                {selectedOrderForDetails.shippingAddress.city} -{' '}
+                {selectedOrderForDetails.shippingAddress.pinCode}
+              </p>
+            </div>
+            <div className="space-y-2">
+              {selectedOrderForDetails.items.map((it, idx) => (
+                <div
+                  key={idx}
+                  className="flex justify-between p-2 bg-obsidian-950 rounded-sm tabular-nums"
+                >
+                  <span>
+                    {it.productName} ({it.size}) × {it.quantity}
+                  </span>
+                  <span className="font-mono text-gold-400">
+                    ₹{(it.price * it.quantity).toLocaleString('en-IN')}
+                  </span>
+                </div>
+              ))}
+            </div>
+            <div className="text-right font-bold text-sm text-gold-400 tabular-nums">
+              Total: ₹{selectedOrderForDetails.totalAmount.toLocaleString('en-IN')}
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Appointment Details Modal */}
+      <Modal
+        isOpen={Boolean(selectedAppointmentForDetails)}
+        onClose={() => setSelectedAppointmentForDetails(null)}
+        title={selectedAppointmentForDetails?.bookingId}
+        subtitle={selectedAppointmentForDetails?.customerName}
+      >
+        {selectedAppointmentForDetails && (
+          <div className="space-y-2 text-xs text-ivory-200">
+            <p>
+              <strong>Date &amp; Time:</strong> {selectedAppointmentForDetails.appointmentDate} at{' '}
+              {selectedAppointmentForDetails.appointmentTime}
+            </p>
+            <p>
+              <strong>Category:</strong> {selectedAppointmentForDetails.shoppingCategory}
+            </p>
+            <p>
+              <strong>Party Size:</strong> {selectedAppointmentForDetails.visitorCount} Guest(s)
+            </p>
+            <p>
+              <strong>Phone:</strong> {selectedAppointmentForDetails.phone}
+            </p>
+            {selectedAppointmentForDetails.additionalRequirements && (
+              <p>
+                <strong>Notes:</strong> "{selectedAppointmentForDetails.additionalRequirements}"
+              </p>
+            )}
+          </div>
+        )}
+      </Modal>
+
+      {/* Reschedule Appointment Modal */}
+      <Modal
+        isOpen={Boolean(rescheduleData)}
+        onClose={() => setRescheduleData(null)}
+        title={
+          rescheduleData
+            ? `Reschedule ${rescheduleData.appointment.bookingId}`
+            : 'Reschedule'
+        }
+      >
+        {rescheduleData && (
+          <div className="space-y-4">
+            <Input
+              label="New Date"
+              type="date"
+              min={todayYMD}
+              value={rescheduleData.newDate}
+              onChange={(e) =>
+                setRescheduleData({ ...rescheduleData, newDate: e.target.value })
+              }
+            />
+            <div className="space-y-1.5">
+              <label className="block text-[11px] uppercase tracking-[0.18em] text-ivory-300 font-medium">
+                New Time Slot
+              </label>
+              <select
+                value={rescheduleData.newTime}
+                onChange={(e) =>
+                  setRescheduleData({ ...rescheduleData, newTime: e.target.value })
+                }
+                className="w-full px-3.5 py-2.5 bg-obsidian-950 border border-ivory-100/15 rounded-sm text-sm text-ivory-50 outline-none"
+              >
+                {[
+                  '10:30 AM',
+                  '11:30 AM',
+                  '12:30 PM',
+                  '03:00 PM',
+                  '04:00 PM',
+                  '05:00 PM',
+                  '06:00 PM',
+                  '07:00 PM',
+                  '08:00 PM',
+                  '09:00 PM',
+                ].map((slot) => (
+                  <option key={slot} value={slot}>
+                    {slot}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex justify-end gap-3 pt-2">
+              <Button variant="ghost" size="sm" onClick={() => setRescheduleData(null)}>
+                Cancel
+              </Button>
+              <Button variant="primary" size="sm" onClick={handleExecuteReschedule}>
+                Save New Slot
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Reusable Confirm Dialog */}
+      <ConfirmDialog
+        isOpen={confirmState.isOpen}
+        onClose={() => setConfirmState((prev) => ({ ...prev, isOpen: false }))}
+        onConfirm={confirmState.onConfirm}
+        title={confirmState.title}
+        description={confirmState.description}
+        confirmLabel={confirmState.confirmLabel}
+      />
     </div>
   );
 };

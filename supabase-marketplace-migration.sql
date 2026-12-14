@@ -250,3 +250,83 @@ CREATE POLICY "Vendors can manage offers" ON public.offers FOR ALL USING (true);
 
 -- Favourites: User can view and manage their own favourites
 CREATE POLICY "Users can manage favourites" ON public.favourites FOR ALL USING (true);
+
+-- 12. APPOINTMENTS, ORDERS & COUPONS TABLES
+CREATE TABLE IF NOT EXISTS public.appointments (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    booking_id TEXT UNIQUE NOT NULL,
+    customer_name TEXT NOT NULL,
+    phone TEXT NOT NULL,
+    email TEXT,
+    visitor_count INTEGER DEFAULT 1,
+    shopping_category TEXT NOT NULL,
+    appointment_date DATE NOT NULL,
+    appointment_time TEXT NOT NULL,
+    status TEXT DEFAULT 'confirmed',
+    additional_requirements TEXT,
+    notes TEXT,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.orders (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    order_id TEXT UNIQUE NOT NULL,
+    customer_name TEXT NOT NULL,
+    phone TEXT NOT NULL,
+    email TEXT NOT NULL,
+    shipping_address JSONB NOT NULL,
+    items JSONB NOT NULL,
+    subtotal NUMERIC(10, 2) NOT NULL,
+    discount NUMERIC(10, 2) DEFAULT 0,
+    delivery_charge NUMERIC(10, 2) DEFAULT 0,
+    total_amount NUMERIC(10, 2) NOT NULL,
+    payment_method TEXT NOT NULL,
+    payment_status TEXT DEFAULT 'pending',
+    order_status TEXT DEFAULT 'Order Placed',
+    coupon_code TEXT,
+    estimated_delivery DATE,
+    tracking_number TEXT,
+    carrier TEXT,
+    timeline JSONB DEFAULT '[]',
+    notes TEXT,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.coupons (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    code TEXT UNIQUE NOT NULL,
+    type TEXT NOT NULL,
+    value NUMERIC(10, 2) NOT NULL,
+    min_order_amount NUMERIC(10, 2) DEFAULT 0,
+    max_discount NUMERIC(10, 2),
+    expiry_date DATE NOT NULL,
+    active BOOLEAN DEFAULT true,
+    description TEXT,
+    is_voucher BOOLEAN DEFAULT false,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+ALTER TABLE public.appointments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.coupons ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "Marketplace access appointments" ON public.appointments FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Marketplace access orders" ON public.orders FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Marketplace access coupons" ON public.coupons FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Marketplace manage categories" ON public.categories FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Marketplace manage profiles" ON public.profiles FOR ALL USING (true) WITH CHECK (true);
+
+-- 13. PUBLIC STORAGE BUCKET FOR UPLOADED MEDIA
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('marketplace-media', 'marketplace-media', true)
+ON CONFLICT (id) DO NOTHING;
+
+CREATE POLICY "Public read marketplace media" ON storage.objects FOR SELECT USING (bucket_id = 'marketplace-media');
+CREATE POLICY "Public upload marketplace media" ON storage.objects FOR INSERT WITH CHECK (bucket_id = 'marketplace-media');
+
+-- 14. GRANT API ROLE PRIVILEGES FOR ANON & AUTHENTICATED ACCESS
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT ALL ON ALL TABLES IN SCHEMA public TO anon, authenticated;
+GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated;
+
+

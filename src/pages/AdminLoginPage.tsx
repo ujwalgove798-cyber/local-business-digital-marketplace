@@ -2,14 +2,16 @@ import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useStore } from '../context/StoreContext';
 import { ShieldCheck, Lock, Mail, ArrowRight, ArrowLeft, KeyRound } from 'lucide-react';
+import { validateEmail, validatePassword } from '../utils/marketplaceHelpers';
 
 export const AdminLoginPage: React.FC = () => {
   const navigate = useNavigate();
-  const { loginAdmin, adminUser } = useStore();
+  const { loginAdmin, loginWithDemoRole, adminUser } = useStore();
 
-  const [email, setEmail] = useState('admin@fashtag.in');
-  const [password, setPassword] = useState('fashtag2026!');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   // If already logged in, redirect to /admin
   React.useEffect(() => {
@@ -18,21 +20,31 @@ export const AdminLoginPage: React.FC = () => {
     }
   }, [adminUser, navigate]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    const success = loginAdmin(email, password);
+
+    const emailCheck = validateEmail(email);
+    const passCheck = validatePassword(password);
+    if (!emailCheck.valid || !passCheck.valid) {
+      setError(emailCheck.error || passCheck.error || 'Enter a valid admin email and password.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    const success = await loginAdmin(email, password);
+    setIsSubmitting(false);
+
     if (success) {
       navigate('/admin');
     } else {
-      setError('Invalid admin credentials. Use admin@fashtag.in / fashtag2026!');
+      setError('Invalid Supabase admin credentials or account lacks admin permissions.');
     }
   };
 
-  const handleFillDemo = () => {
-    setEmail('admin@fashtag.in');
-    setPassword('fashtag2026!');
-    setError(null);
+  const handleDemoAdminPreview = () => {
+    loginWithDemoRole('admin');
+    navigate('/admin');
   };
 
   return (
@@ -43,13 +55,13 @@ export const AdminLoginPage: React.FC = () => {
             <ShieldCheck className="w-7 h-7" />
           </div>
           <span className="text-[10px] uppercase font-bold tracking-[0.25em] text-[#d4af37] block">
-            Store Management
+            Marketplace Administration
           </span>
           <h1 className="font-heading text-2xl sm:text-3xl font-bold text-[#fcf9f2]">
-            FashTag Admin Portal
+            LocalBiz Admin Portal
           </h1>
           <p className="text-xs text-[#958e80]">
-            Sign in to manage appointments, store operating hours, collection products and gallery images.
+            Sign in with your Supabase administrator account to manage vendors, products, orders, and platform settings.
           </p>
         </div>
 
@@ -59,17 +71,18 @@ export const AdminLoginPage: React.FC = () => {
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-5 text-xs">
+        <form onSubmit={handleSubmit} noValidate className="space-y-5 text-xs">
           <div className="space-y-1.5">
             <label className="font-semibold uppercase tracking-wider text-[#d2cbbe] flex items-center gap-1.5">
               <Mail className="w-3.5 h-3.5 text-[#d4af37]" />
-              <span>Email Address</span>
+              <span>Admin Email</span>
             </label>
             <input
               type="email"
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
+              placeholder="admin@localbiz.in"
               className="w-full bg-[#171926] border border-[#2b2f42] rounded-xl px-4 py-3 text-sm text-[#f5f2eb] focus:outline-none focus:border-[#d4af37]"
             />
           </div>
@@ -84,36 +97,39 @@ export const AdminLoginPage: React.FC = () => {
               required
               value={password}
               onChange={(e) => setPassword(e.target.value)}
+              placeholder="Enter password"
               className="w-full bg-[#171926] border border-[#2b2f42] rounded-xl px-4 py-3 text-sm text-[#f5f2eb] focus:outline-none focus:border-[#d4af37]"
             />
           </div>
 
           <button
             type="submit"
-            className="w-full py-3.5 rounded-full bg-gradient-to-r from-[#d4af37] to-[#ba932a] text-black font-bold text-xs uppercase tracking-wider shadow-lg hover:shadow-[0_0_20px_rgba(212,175,55,0.4)] transition-all flex items-center justify-center gap-2"
+            disabled={isSubmitting}
+            className="w-full py-3.5 rounded-full bg-gradient-to-r from-[#d4af37] to-[#ba932a] text-black font-bold text-xs uppercase tracking-wider shadow-lg hover:shadow-[0_0_20px_rgba(212,175,55,0.4)] transition-all flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
           >
-            <span>Log In to Dashboard</span>
+            <span>{isSubmitting ? 'Verifying...' : 'Log In to Dashboard'}</span>
             <ArrowRight className="w-4 h-4" />
           </button>
         </form>
 
-        {/* Demo Credentials Helper Pill */}
-        <div className="p-4 rounded-xl bg-[#171a26] border border-[#2a2e42] text-[11px] text-[#9a9282] space-y-2">
+        {/* Demo Preview Option (no hardcoded credentials) */}
+        <div className="p-4 rounded-xl bg-[#171a26] border border-[#2a2e42] text-[11px] text-[#9a9282] space-y-2.5">
           <div className="flex items-center justify-between text-[#d4af37] font-semibold">
             <span className="flex items-center gap-1">
               <KeyRound className="w-3.5 h-3.5" />
-              <span>Demo Admin Credentials</span>
+              <span>Quick Admin Preview</span>
             </span>
-            <button
-              type="button"
-              onClick={handleFillDemo}
-              className="text-[10px] text-white hover:underline"
-            >
-              Auto-fill
-            </button>
           </div>
-          <div>User: <strong className="text-white font-mono">admin@fashtag.in</strong></div>
-          <div>Pass: <strong className="text-white font-mono">fashtag2026!</strong></div>
+          <p className="leading-relaxed">
+            Want to explore the marketplace admin dashboard without an authenticated Supabase admin user?
+          </p>
+          <button
+            type="button"
+            onClick={handleDemoAdminPreview}
+            className="w-full py-2 px-3 rounded-lg bg-[#222638] hover:bg-[#2c3148] text-white font-semibold transition-colors cursor-pointer"
+          >
+            Enter Demo Admin Preview
+          </button>
         </div>
 
         <div className="text-center pt-2">
@@ -122,7 +138,7 @@ export const AdminLoginPage: React.FC = () => {
             className="inline-flex items-center gap-1.5 text-xs text-[#8e8778] hover:text-white"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Return to Customer Website</span>
+            <span>Return to Marketplace Home</span>
           </Link>
         </div>
       </div>

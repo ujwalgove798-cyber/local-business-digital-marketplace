@@ -22,7 +22,10 @@ import {
   UserProfile,
   UserRole,
   MarketplaceReview,
-  MarketplaceOffer
+  MarketplaceOffer,
+  MarketplaceCategory,
+  MarketplaceReport,
+  ProductAvailability
 } from '../types';
 import { 
   INITIAL_SETTINGS, 
@@ -36,10 +39,13 @@ import {
   INITIAL_ENQUIRIES,
   INITIAL_USER_PROFILES,
   INITIAL_OFFERS,
-  INITIAL_MARKETPLACE_REVIEWS
+  INITIAL_MARKETPLACE_REVIEWS,
+  INITIAL_CATEGORIES,
+  INITIAL_REPORTS
 } from '../data/initialData';
 import { generateBookingId } from '../utils/bookingUtils';
 import { 
+  supabase,
   fetchAppointmentsFromSupabase, 
   saveAppointmentToSupabase, 
   updateAppointmentInSupabase,
@@ -55,6 +61,29 @@ import {
   fetchEnquiriesFromSupabase,
   saveEnquiryToSupabase,
   updateEnquiryStatusInSupabase,
+  fetchProductsFromSupabase,
+  saveProductToSupabase,
+  updateProductInSupabase,
+  deleteProductFromSupabase,
+  fetchCategoriesFromSupabase,
+  saveCategoryToSupabase,
+  deleteCategoryFromSupabase,
+  fetchReviewsFromSupabase,
+  saveReviewToSupabase,
+  updateReviewInSupabase,
+  deleteReviewFromSupabase,
+  fetchOffersFromSupabase,
+  saveOfferToSupabase,
+  updateOfferInSupabase,
+  deleteOfferFromSupabase,
+  fetchProfilesFromSupabase,
+  saveProfileToSupabase,
+  syncFavouriteInSupabase,
+  fetchFavouritesFromSupabase,
+  fetchCouponsFromSupabase,
+  saveCouponToSupabase,
+  updateCouponInSupabase,
+  deleteCouponFromSupabase,
   checkSupabaseStatus 
 } from '../lib/supabase';
 
@@ -103,8 +132,19 @@ interface StoreContextType {
     connected: boolean;
     appointmentsTableExists: boolean;
     ordersTableExists: boolean;
+    shopsTableExists?: boolean;
+    productsTableExists?: boolean;
+    vendorAppsTableExists?: boolean;
+    enquiriesTableExists?: boolean;
+    categoriesTableExists?: boolean;
+    reviewsTableExists?: boolean;
+    offersTableExists?: boolean;
+    couponsTableExists?: boolean;
+    favouritesTableExists?: boolean;
     error?: string;
   };
+  isLoadingData: boolean;
+  lastSyncError: string | null;
 
   // Cart actions
   addToCart: (product: Product, size: ProductSize, colorName: string, quantity?: number) => boolean;
@@ -173,7 +213,7 @@ interface StoreContextType {
   toggleProductActive: (productId: string) => void;
   addGalleryItem: (item: Omit<GalleryItem, 'imageId' | 'createdAt'>) => void;
   deleteGalleryItem: (imageId: string) => void;
-  loginAdmin: (email: string, pass: string) => boolean;
+  loginAdmin: (email: string, pass: string) => Promise<boolean>;
   logoutAdmin: () => void;
   resetToDefaults: () => void;
   refreshFromSupabase: () => Promise<void>;
@@ -186,7 +226,7 @@ interface StoreContextType {
   currentVendorShop: Shop | null;
 
   // Marketplace Auth & Profiles
-  loginUser: (email: string, role?: UserRole) => { success: boolean; user?: UserProfile; message?: string };
+  loginUser: (email: string, role?: UserRole, password?: string) => Promise<{ success: boolean; user?: UserProfile; message?: string }>;
   loginWithDemoRole: (role: UserRole, targetShopId?: string) => void;
   logoutUser: () => void;
   registerCustomer: (data: { fullName: string; email: string; phone: string; password?: string }) => Promise<{ success: boolean; message: string }>;
@@ -222,11 +262,43 @@ interface StoreContextType {
   // Marketplace Customer Reviews & Ratings
   reviews: MarketplaceReview[];
   addReview: (review: Omit<MarketplaceReview, 'id' | 'createdAt' | 'status'>) => Promise<{ success: boolean; message: string }>;
+  updateReview: (reviewId: string, rating: number, comment: string) => void;
+  deleteReview: (reviewId: string) => void;
   moderateReview: (reviewId: string, status: 'approved' | 'pending' | 'flagged') => Promise<void>;
 
   // Location-Based Services
   selectedLocation: string;
   setSelectedLocation: (loc: string) => void;
+
+  // Favorite Shops
+  favoriteShops: string[];
+  toggleFavoriteShop: (shopId: string) => void;
+  isShopFavorited: (shopId: string) => boolean;
+
+  // Recently Viewed & Analytics
+  recentlyViewedShops: string[];
+  recentlyViewedProducts: string[];
+  recordShopView: (shopId: string) => void;
+  recordProductView: (productId: string) => void;
+  clearRecentlyViewed: () => void;
+  trackShopWhatsAppClick: (shopId: string) => void;
+  updateProductAvailability: (productId: string, availability: ProductAvailability) => void;
+
+  // Categories CRUD
+  categories: MarketplaceCategory[];
+  addCategory: (cat: Omit<MarketplaceCategory, 'id' | 'createdAt' | 'slug'> & { slug?: string }) => void;
+  updateCategory: (id: string, updates: Partial<MarketplaceCategory>) => void;
+  deleteCategory: (id: string) => void;
+
+  // Reports Moderation
+  reports: MarketplaceReport[];
+  submitReport: (report: Omit<MarketplaceReport, 'id' | 'createdAt' | 'status'>) => void;
+  updateReportStatus: (reportId: string, status: MarketplaceReport['status'], adminNote?: string) => void;
+
+  // Admin Users & Settings Management
+  userProfiles: UserProfile[];
+  toggleUserAccountStatus: (userId: string) => void;
+  updateAdminProfile: (updates: { name?: string; email?: string }) => void;
 }
 
 const StoreContext = createContext<StoreContextType | undefined>(undefined);
@@ -251,6 +323,11 @@ const STORAGE_KEYS = {
   OFFERS: 'marketplace_offers_v1',
   REVIEWS: 'marketplace_reviews_v1',
   SELECTED_LOCATION: 'marketplace_selected_location_v1',
+  FAVORITE_SHOPS: 'marketplace_favorite_shops_v1',
+  RECENT_SHOPS: 'marketplace_recent_shops_v1',
+  RECENT_PRODUCTS: 'marketplace_recent_products_v1',
+  CATEGORIES: 'marketplace_categories_v1',
+  REPORTS: 'marketplace_reports_v1',
 };
 
 export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -417,26 +494,46 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // 12. Active Applied Coupon
   const [appliedCoupon, setAppliedCoupon] = useState<Coupon | null>(null);
 
-  // 13. Supabase Status
-  const [supabaseStatus, setSupabaseStatus] = useState<{
-    connected: boolean;
-    appointmentsTableExists: boolean;
-    ordersTableExists: boolean;
-    error?: string;
-  }>({
+  // 13. Supabase Status & Loading
+  const [supabaseStatus, setSupabaseStatus] = useState<StoreContextType['supabaseStatus']>({
     connected: false,
     appointmentsTableExists: false,
     ordersTableExists: false,
   });
+  const [isLoadingData, setIsLoadingData] = useState<boolean>(true);
+  const [lastSyncError, setLastSyncError] = useState<string | null>(null);
 
   // 14. Toasts
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
-  // 15. Marketplace: Shops
+  // 15. Marketplace: Shops (merge initial coordinate/multi-sector updates cleanly)
   const [shops, setShops] = useState<Shop[]>(() => {
     try {
       const stored = localStorage.getItem(STORAGE_KEYS.SHOPS);
-      return stored ? JSON.parse(stored) : INITIAL_SHOPS;
+      if (stored) {
+        const parsed: Shop[] = JSON.parse(stored);
+        const initialMap = new Map(INITIAL_SHOPS.map((s) => [s.shopId, s]));
+        const synced = parsed.map((s) => {
+          const init = initialMap.get(s.shopId);
+          if (init) {
+            return {
+              ...init,
+              ...s,
+              latitude: s.latitude ?? init.latitude,
+              longitude: s.longitude ?? init.longitude,
+              area: s.area || init.area,
+              pincode: s.pincode || init.pincode,
+              viewsCount: s.viewsCount ?? init.viewsCount,
+              whatsappClicks: s.whatsappClicks ?? init.whatsappClicks,
+            };
+          }
+          return s;
+        });
+        const existingIds = new Set(synced.map((s) => s.shopId));
+        const missing = INITIAL_SHOPS.filter((s) => !existingIds.has(s.shopId));
+        return [...synced, ...missing];
+      }
+      return INITIAL_SHOPS;
     } catch {
       return INITIAL_SHOPS;
     }
@@ -535,6 +632,55 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   });
 
+  // 23. Favorite Shops
+  const [favoriteShops, setFavoriteShops] = useState<string[]>(() => {
+    try {
+      const stored = localStorage.getItem(STORAGE_KEYS.FAVORITE_SHOPS);
+      return stored ? JSON.parse(stored) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  // 24. Recently Viewed Shops & Products
+  const [recentlyViewedShops, setRecentlyViewedShops] = useState<string[]>(() => {
+    try {
+      const stored = localStorage.getItem(STORAGE_KEYS.RECENT_SHOPS);
+      return stored ? JSON.parse(stored) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [recentlyViewedProducts, setRecentlyViewedProducts] = useState<string[]>(() => {
+    try {
+      const stored = localStorage.getItem(STORAGE_KEYS.RECENT_PRODUCTS);
+      return stored ? JSON.parse(stored) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  // 25. Marketplace Categories
+  const [categories, setCategories] = useState<MarketplaceCategory[]>(() => {
+    try {
+      const stored = localStorage.getItem(STORAGE_KEYS.CATEGORIES);
+      return stored ? JSON.parse(stored) : INITIAL_CATEGORIES;
+    } catch {
+      return INITIAL_CATEGORIES;
+    }
+  });
+
+  // 26. Marketplace Reports
+  const [reports, setReports] = useState<MarketplaceReport[]>(() => {
+    try {
+      const stored = localStorage.getItem(STORAGE_KEYS.REPORTS);
+      return stored ? JSON.parse(stored) : INITIAL_REPORTS;
+    } catch {
+      return INITIAL_REPORTS;
+    }
+  });
+
   // Synchronize state with LocalStorage
   useEffect(() => { localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settings)); }, [settings]);
   useEffect(() => { localStorage.setItem(STORAGE_KEYS.PRODUCTS, JSON.stringify(products)); }, [products]);
@@ -551,6 +697,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => { localStorage.setItem(STORAGE_KEYS.OFFERS, JSON.stringify(offers)); }, [offers]);
   useEffect(() => { localStorage.setItem(STORAGE_KEYS.REVIEWS, JSON.stringify(reviews)); }, [reviews]);
   useEffect(() => { localStorage.setItem(STORAGE_KEYS.SELECTED_LOCATION, selectedLocation); }, [selectedLocation]);
+  useEffect(() => { localStorage.setItem(STORAGE_KEYS.FAVORITE_SHOPS, JSON.stringify(favoriteShops)); }, [favoriteShops]);
+  useEffect(() => { localStorage.setItem(STORAGE_KEYS.RECENT_SHOPS, JSON.stringify(recentlyViewedShops)); }, [recentlyViewedShops]);
+  useEffect(() => { localStorage.setItem(STORAGE_KEYS.RECENT_PRODUCTS, JSON.stringify(recentlyViewedProducts)); }, [recentlyViewedProducts]);
+  useEffect(() => { localStorage.setItem(STORAGE_KEYS.CATEGORIES, JSON.stringify(categories)); }, [categories]);
+  useEffect(() => { localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(reports)); }, [reports]);
   useEffect(() => { localStorage.setItem(STORAGE_KEYS.USER_PROFILES_LIST, JSON.stringify(userProfiles)); }, [userProfiles]);
   useEffect(() => {
     if (userProfile) localStorage.setItem(STORAGE_KEYS.USER_PROFILE, JSON.stringify(userProfile));
@@ -567,43 +718,283 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   // Load Cloud Data from Supabase
   const refreshFromSupabase = useCallback(async () => {
-    const status = await checkSupabaseStatus();
-    setSupabaseStatus(status);
+    setIsLoadingData(true);
+    setLastSyncError(null);
+    try {
+      const status = await checkSupabaseStatus();
+      setSupabaseStatus(status);
 
-    if (status.connected) {
+      if (!status.connected) {
+        if (status.error) setLastSyncError(status.error);
+        return;
+      }
+
+      const tasks: Promise<void>[] = [];
+
       if (status.appointmentsTableExists) {
-        const { data } = await fetchAppointmentsFromSupabase();
-        if (data && data.length > 0) {
-          setAppointments((prevLocal) => {
-            const map = new Map<string, Appointment>();
-            prevLocal.forEach((a) => map.set(a.bookingId.toLowerCase(), a));
-            data.forEach((a) => map.set(a.bookingId.toLowerCase(), a));
-            return Array.from(map.values()).sort(
-              (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-            );
-          });
-        }
+        tasks.push(
+          fetchAppointmentsFromSupabase().then(({ data }) => {
+            if (data && data.length > 0) {
+              setAppointments((prevLocal) => {
+                const map = new Map<string, Appointment>();
+                prevLocal.forEach((a) => map.set(a.bookingId.toLowerCase(), a));
+                data.forEach((a) => map.set(a.bookingId.toLowerCase(), a));
+                return Array.from(map.values()).sort(
+                  (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+                );
+              });
+            }
+          })
+        );
       }
 
       if (status.ordersTableExists) {
-        const { data } = await fetchOrdersFromSupabase();
-        if (data && data.length > 0) {
-          setOrders((prevLocal) => {
-            const map = new Map<string, Order>();
-            prevLocal.forEach((o) => map.set(o.orderId.toLowerCase(), o));
-            data.forEach((o) => map.set(o.orderId.toLowerCase(), o));
-            return Array.from(map.values()).sort(
-              (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-            );
-          });
-        }
+        tasks.push(
+          fetchOrdersFromSupabase().then(({ data }) => {
+            if (data && data.length > 0) {
+              setOrders((prevLocal) => {
+                const map = new Map<string, Order>();
+                prevLocal.forEach((o) => map.set(o.orderId.toLowerCase(), o));
+                data.forEach((o) => map.set(o.orderId.toLowerCase(), o));
+                return Array.from(map.values()).sort(
+                  (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+                );
+              });
+            }
+          })
+        );
       }
+
+      if (status.shopsTableExists) {
+        tasks.push(
+          fetchShopsFromSupabase().then(({ data }) => {
+            if (data && data.length > 0) {
+              setShops((prevLocal) => {
+                const map = new Map<string, Shop>();
+                prevLocal.forEach((s) => map.set(s.shopId, s));
+                data.forEach((s) => map.set(s.shopId, { ...map.get(s.shopId), ...s }));
+                return Array.from(map.values());
+              });
+            }
+          })
+        );
+      }
+
+      if (status.vendorAppsTableExists) {
+        tasks.push(
+          fetchVendorApplicationsFromSupabase().then(({ data }) => {
+            if (data && data.length > 0) {
+              setVendorApplications((prevLocal) => {
+                const map = new Map<string, VendorApplication>();
+                prevLocal.forEach((a) => map.set(a.applicationId, a));
+                data.forEach((a) => map.set(a.applicationId, a));
+                return Array.from(map.values());
+              });
+            }
+          })
+        );
+      }
+
+      if (status.enquiriesTableExists) {
+        tasks.push(
+          fetchEnquiriesFromSupabase().then(({ data }) => {
+            if (data && data.length > 0) {
+              setEnquiries((prevLocal) => {
+                const map = new Map<string, Enquiry>();
+                prevLocal.forEach((e) => map.set(e.enquiryId, e));
+                data.forEach((e) => map.set(e.enquiryId, e));
+                return Array.from(map.values());
+              });
+            }
+          })
+        );
+      }
+
+      if (status.productsTableExists) {
+        tasks.push(
+          fetchProductsFromSupabase().then(({ data }) => {
+            if (data && data.length > 0) {
+              setProducts((prevLocal) => {
+                const map = new Map<string, Product>();
+                prevLocal.forEach((p) => map.set(p.productId, p));
+                data.forEach((p) => map.set(p.productId, { ...map.get(p.productId), ...p }));
+                return Array.from(map.values());
+              });
+            }
+          })
+        );
+      }
+
+      if (status.categoriesTableExists) {
+        tasks.push(
+          fetchCategoriesFromSupabase().then(({ data }) => {
+            if (data && data.length > 0) {
+              setCategories((prevLocal) => {
+                const map = new Map<string, MarketplaceCategory>();
+                prevLocal.forEach((c) => map.set(c.slug, c));
+                data.forEach((c) => map.set(c.slug, { ...map.get(c.slug), ...c }));
+                return Array.from(map.values());
+              });
+            }
+          })
+        );
+      }
+
+      if (status.reviewsTableExists) {
+        tasks.push(
+          fetchReviewsFromSupabase().then(({ data }) => {
+            if (data && data.length > 0) {
+              setReviews((prevLocal) => {
+                const map = new Map<string, MarketplaceReview>();
+                prevLocal.forEach((r) => map.set(r.id, r));
+                data.forEach((r) => map.set(r.id, r));
+                return Array.from(map.values());
+              });
+            }
+          })
+        );
+      }
+
+      if (status.offersTableExists) {
+        tasks.push(
+          fetchOffersFromSupabase().then(({ data }) => {
+            if (data && data.length > 0) {
+              setOffers((prevLocal) => {
+                const map = new Map<string, MarketplaceOffer>();
+                prevLocal.forEach((o) => map.set(o.id, o));
+                data.forEach((o) => map.set(o.id, o));
+                return Array.from(map.values());
+              });
+            }
+          })
+        );
+      }
+
+      if (status.couponsTableExists) {
+        tasks.push(
+          fetchCouponsFromSupabase().then(({ data }) => {
+            if (data && data.length > 0) {
+              setCoupons((prevLocal) => {
+                const map = new Map<string, Coupon>();
+                prevLocal.forEach((c) => map.set(c.code.toUpperCase(), c));
+                data.forEach((c) => map.set(c.code.toUpperCase(), { ...map.get(c.code.toUpperCase()), ...c }));
+                return Array.from(map.values());
+              });
+            }
+          })
+        );
+      }
+
+      tasks.push(
+        fetchProfilesFromSupabase().then(({ data }) => {
+          if (data && data.length > 0) {
+            setUserProfiles((prevLocal) => {
+              const map = new Map<string, UserProfile>();
+              prevLocal.forEach((u) => map.set(u.email.toLowerCase(), u));
+              data.forEach((u) => map.set(u.email.toLowerCase(), { ...map.get(u.email.toLowerCase()), ...u }));
+              return Array.from(map.values());
+            });
+          }
+        })
+      );
+
+      await Promise.all(tasks);
+    } catch (err: any) {
+      setLastSyncError(err?.message || 'Unable to sync with database.');
+    } finally {
+      setIsLoadingData(false);
     }
   }, []);
 
   useEffect(() => {
+    // Clean up any legacy client-side credential cache
+    try {
+      localStorage.removeItem('marketplace_credentials_v1');
+    } catch {
+      // ignore storage access issues
+    }
     refreshFromSupabase();
   }, [refreshFromSupabase]);
+
+  // Hydrate wishlist & favourite shops from Supabase when active user changes
+  useEffect(() => {
+    if (!userProfile?.id || !supabaseStatus.connected || !supabaseStatus.favouritesTableExists) return;
+    fetchFavouritesFromSupabase(userProfile.id).then(({ shops: favShops, products: favProducts, error }) => {
+      if (error) return;
+      if (favShops.length > 0) {
+        setFavoriteShops((prev) => Array.from(new Set([...favShops, ...prev])));
+      }
+      if (favProducts.length > 0) {
+        setWishlist((prev) => Array.from(new Set([...favProducts, ...prev])));
+      }
+    });
+  }, [userProfile?.id, supabaseStatus.connected, supabaseStatus.favouritesTableExists]);
+
+  // Keep Supabase Auth session synchronized with active user profile
+  useEffect(() => {
+    let mounted = true;
+    const syncAuthUser = (authUser: any) => {
+      if (!mounted || !authUser?.email) return;
+      const cleanEmail = String(authUser.email).toLowerCase();
+      setUserProfiles((prev) => {
+        const existing = prev.find((u) => u.email.toLowerCase() === cleanEmail);
+        const meta = authUser.user_metadata || {};
+        const resolvedRole: UserRole =
+          existing?.role ||
+          (meta.role === 'vendor' || meta.role === 'admin' ? meta.role : 'customer');
+        const profile: UserProfile = existing || {
+          id: authUser.id,
+          email: cleanEmail,
+          fullName: meta.full_name || meta.name || cleanEmail.split('@')[0],
+          phone: meta.phone || '',
+          role: resolvedRole,
+          shopId: meta.shop_id || undefined,
+          status: 'active',
+          createdAt: authUser.created_at || new Date().toISOString(),
+        };
+        setUserProfile(profile);
+        if (profile.role === 'admin') {
+          setAdminUser({
+            userId: profile.id,
+            email: profile.email,
+            name: profile.fullName,
+            role: 'admin',
+          });
+        } else if (profile.role === 'customer') {
+          setCustomerUser((curr) => ({
+            id: profile.id,
+            name: profile.fullName,
+            email: profile.email,
+            phone: profile.phone,
+            addresses: curr?.addresses || [],
+            wishlist: curr?.wishlist || [],
+          }));
+        }
+        return existing ? prev : [profile, ...prev];
+      });
+    };
+
+    supabase.auth.getSession().then(({ data }) => {
+      if (data?.session?.user) {
+        syncAuthUser(data.session.user);
+      }
+    }).catch(console.warn);
+
+    const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!mounted) return;
+      if (session?.user && (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED')) {
+        syncAuthUser(session.user);
+      } else if (event === 'SIGNED_OUT') {
+        setUserProfile(null);
+        setAdminUser(null);
+      }
+    });
+
+    return () => {
+      mounted = false;
+      authListener?.subscription?.unsubscribe();
+    };
+  }, []);
 
   // ==========================================
   // CART COMPUTATIONS & ACTIONS
@@ -749,17 +1140,33 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       code: newCoupon.code.toUpperCase().trim(),
     };
     setCoupons((prev) => [coupon, ...prev]);
-    addToast(`Coupon "${coupon.code}" created successfully`, 'success');
+    saveCouponToSupabase(coupon).then(({ success }) => {
+      addToast(
+        success
+          ? `Coupon "${coupon.code}" saved to Supabase`
+          : `Coupon "${coupon.code}" created locally`,
+        'success'
+      );
+    });
   };
 
   const toggleCouponActive = (couponId: string) => {
+    const target = coupons.find((c) => c.id === couponId);
+    const nextActive = target ? !target.active : true;
     setCoupons((prev) =>
-      prev.map((c) => (c.id === couponId ? { ...c, active: !c.active } : c))
+      prev.map((c) => (c.id === couponId ? { ...c, active: nextActive } : c))
     );
+    if (target?.code) {
+      updateCouponInSupabase(target.code, nextActive).catch(console.warn);
+    }
   };
 
   const deleteCoupon = (couponId: string) => {
+    const target = coupons.find((c) => c.id === couponId);
     setCoupons((prev) => prev.filter((c) => c.id !== couponId));
+    if (target?.code) {
+      deleteCouponFromSupabase(target.code).catch(console.warn);
+    }
     addToast('Coupon deleted', 'info');
   };
 
@@ -863,13 +1270,18 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       ],
     };
 
-    // Deduct stock from products inventory
+    // Deduct stock from products inventory and persist to Supabase
     setProducts((prev) =>
       prev.map((p) => {
         const cartItem = cart.find((i) => i.productId === p.productId);
         if (cartItem) {
           const newStock = Math.max(0, p.stock - cartItem.quantity);
-          return { ...p, stock: newStock };
+          const nextAvailability: ProductAvailability = newStock > 0 ? 'Available' : 'Out of Stock';
+          updateProductInSupabase(p.productId, {
+            stock: newStock,
+            availability: nextAvailability,
+          }).catch(console.warn);
+          return { ...p, stock: newStock, availability: nextAvailability };
         }
         return p;
       })
@@ -978,8 +1390,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const updateProductStock = (productId: string, newStock: number) => {
+    const clampedStock = Math.max(0, newStock);
+    const nextAvailability: ProductAvailability = clampedStock > 0 ? 'Available' : 'Out of Stock';
     setProducts((prev) =>
-      prev.map((p) => (p.productId === productId ? { ...p, stock: Math.max(0, newStock) } : p))
+      prev.map((p) =>
+        p.productId === productId ? { ...p, stock: clampedStock, availability: nextAvailability } : p
+      )
+    );
+    updateProductInSupabase(productId, { stock: clampedStock, availability: nextAvailability }).catch(
+      console.warn
     );
   };
 
@@ -992,12 +1411,17 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return;
     }
 
-    // Restore inventory stock
+    // Restore inventory stock and persist to Supabase
     setProducts((prev) =>
       prev.map((p) => {
         const item = order.items.find((i) => i.productId === p.productId);
         if (item) {
-          return { ...p, stock: p.stock + item.quantity };
+          const restoredStock = p.stock + item.quantity;
+          updateProductInSupabase(p.productId, {
+            stock: restoredStock,
+            availability: 'Available',
+          }).catch(console.warn);
+          return { ...p, stock: restoredStock, availability: 'Available' };
         }
         return p;
       })
@@ -1034,12 +1458,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // WISHLIST ACTIONS
   // ==========================================
   const toggleWishlist = (productId: string) => {
-    setWishlist((prev) => {
-      const exists = prev.includes(productId);
-      const updated = exists ? prev.filter((id) => id !== productId) : [...prev, productId];
-      addToast(exists ? 'Removed from Wishlist' : 'Added to Wishlist', exists ? 'info' : 'success');
-      return updated;
-    });
+    const exists = wishlist.includes(productId);
+    const updated = exists ? wishlist.filter((id) => id !== productId) : [...wishlist, productId];
+    setWishlist(updated);
+    addToast(exists ? 'Removed from Wishlist' : 'Added to Wishlist', exists ? 'info' : 'success');
+    if (userProfile?.id) {
+      syncFavouriteInSupabase(userProfile.id, 'product', productId, exists ? 'remove' : 'add').catch(console.warn);
+    }
   };
 
   const isInWishlist = (productId: string) => {
@@ -1081,6 +1506,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const logoutCustomer = () => {
     setCustomerUser(null);
+    supabase.auth.signOut().catch(console.warn);
     addToast('Logged out of your customer account', 'info');
   };
 
@@ -1198,23 +1624,39 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       productId: `ft-prod-${Date.now().toString(36)}`,
     };
     setProducts((prev) => [newProduct, ...prev]);
-    addToast(`Product "${prod.productName}" added to catalog`, 'success');
+    saveProductToSupabase(newProduct).then(({ success, error }) => {
+      if (success) {
+        addToast(`Product "${prod.productName}" saved to catalog & database`, 'success');
+      } else {
+        addToast(
+          `Product "${prod.productName}" saved locally (cloud sync skipped: ${error || 'unavailable'})`,
+          'info'
+        );
+      }
+    });
   };
 
   const updateProduct = (updated: Product) => {
     setProducts((prev) => prev.map((p) => (p.productId === updated.productId ? updated : p)));
-    addToast(`Product updated`, 'info');
+    updateProductInSupabase(updated.productId, updated).then(({ success }) => {
+      addToast(success ? 'Product updated in database' : 'Product updated locally', 'info');
+    });
   };
 
   const deleteProduct = (productId: string) => {
     setProducts((prev) => prev.filter((p) => p.productId !== productId));
-    addToast('Product removed', 'info');
+    deleteProductFromSupabase(productId).then(({ success }) => {
+      addToast(success ? 'Product deleted from catalog & database' : 'Product removed locally', 'info');
+    });
   };
 
   const toggleProductActive = (productId: string) => {
+    const current = products.find((p) => p.productId === productId);
+    const nextActive = current ? !current.active : true;
     setProducts((prev) =>
-      prev.map((p) => (p.productId === productId ? { ...p, active: !p.active } : p))
+      prev.map((p) => (p.productId === productId ? { ...p, active: nextActive } : p))
     );
+    updateProductInSupabase(productId, { active: nextActive }).catch(console.warn);
   };
 
   const addGalleryItem = (item: Omit<GalleryItem, 'imageId' | 'createdAt'>) => {
@@ -1232,26 +1674,57 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     addToast('Gallery item removed', 'info');
   };
 
-  const loginAdmin = (email: string, pass: string): boolean => {
-    const validEmail = 'admin@fashtag.in';
-    const validPass = 'fashtag2026!';
+  const loginAdmin = async (email: string, pass: string): Promise<boolean> => {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !pass || pass.length < 6) {
+      return false;
+    }
 
-    if (email.toLowerCase().trim() === validEmail && pass === validPass) {
-      const user: AdminUser = {
-        userId: 'admin-01',
-        email: 'admin@fashtag.in',
-        name: 'FashTag Store Manager',
+    try {
+      const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
+        email: cleanEmail,
+        password: pass,
+      });
+
+      if (authError || !authData.user) {
+        return false;
+      }
+
+      const matchedProfile = userProfiles.find((u) => u.email.toLowerCase() === cleanEmail);
+      const authRole = (authData.user.user_metadata?.role || matchedProfile?.role) as UserRole | undefined;
+      if (authRole !== 'admin') {
+        await supabase.auth.signOut().catch(console.warn);
+        return false;
+      }
+
+      const adminProfile: AdminUser = {
+        userId: matchedProfile?.id || authData.user.id,
+        email: authData.user.email || cleanEmail,
+        name: matchedProfile?.fullName || authData.user.user_metadata?.full_name || 'Marketplace Admin',
         role: 'admin',
       };
-      setAdminUser(user);
-      addToast('Welcome back, Store Manager!', 'success');
+      setAdminUser(adminProfile);
+      setUserProfile(
+        matchedProfile || {
+          id: authData.user.id,
+          email: adminProfile.email,
+          fullName: adminProfile.name,
+          phone: '',
+          role: 'admin',
+          status: 'active',
+          createdAt: authData.user.created_at || new Date().toISOString(),
+        }
+      );
+      addToast(`Welcome back, ${adminProfile.name}!`, 'success');
       return true;
+    } catch {
+      return false;
     }
-    return false;
   };
 
   const logoutAdmin = () => {
     setAdminUser(null);
+    supabase.auth.signOut().catch(console.warn);
     addToast('Logged out of admin console', 'info');
   };
 
@@ -1267,57 +1740,115 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setEnquiries(INITIAL_ENQUIRIES);
     setUserProfiles(INITIAL_USER_PROFILES);
     setUserProfile(INITIAL_USER_PROFILES[0]);
+    setCategories(INITIAL_CATEGORIES);
+    setReviews(INITIAL_MARKETPLACE_REVIEWS);
+    setOffers(INITIAL_OFFERS);
+    setReports(INITIAL_REPORTS);
+    setFavoriteShops([]);
+    setRecentlyViewedShops([]);
+    setRecentlyViewedProducts([]);
     setCart([]);
-    addToast('Store reset to factory default demonstration data', 'info');
+    addToast('Marketplace reset to default demonstration data', 'info');
   };
 
   // ==========================================
-  // MARKETPLACE: AUTH & USER PROFILES
+  // MARKETPLACE: AUTH & USER PROFILES (SUPABASE AUTH)
   // ==========================================
-  const loginUser = (email: string, role?: UserRole): { success: boolean; user?: UserProfile; message?: string } => {
+  const loginUser = async (
+    email: string,
+    role?: UserRole,
+    password?: string
+  ): Promise<{ success: boolean; user?: UserProfile; message?: string }> => {
     const cleanEmail = email.trim().toLowerCase();
-    let found = userProfiles.find((u) => u.email.toLowerCase() === cleanEmail);
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      return { success: false, message: 'Please enter a valid email address.' };
+    }
+    if (!password || password.length < 6) {
+      return { success: false, message: 'Please enter your password (at least 6 characters).' };
+    }
 
-    if (!found) {
-      // Auto-provision if demo login or simple registration
-      found = {
-        id: `user-${Date.now().toString(36)}`,
+    try {
+      const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
         email: cleanEmail,
-        fullName: cleanEmail.split('@')[0].replace(/[._]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
-        phone: '+91 98450 00000',
-        role: role || 'customer',
-        createdAt: new Date().toISOString(),
+        password,
+      });
+
+      if (authError || !authData.user) {
+        const msg = authError?.message || 'Invalid login credentials.';
+        return {
+          success: false,
+          message: `${msg} Use Quick Access Profiles above to preview demo accounts, or register a new account.`,
+        };
+      }
+
+      const existing = userProfiles.find((u) => u.email.toLowerCase() === cleanEmail);
+      const meta = authData.user.user_metadata || {};
+      const resolvedRole: UserRole =
+        existing?.role ||
+        (meta.role === 'vendor' || meta.role === 'admin' ? meta.role : 'customer');
+
+      const found: UserProfile = existing || {
+        id: authData.user.id,
+        email: cleanEmail,
+        fullName: meta.full_name || meta.name || cleanEmail.split('@')[0],
+        phone: meta.phone || '',
+        role: resolvedRole,
+        shopId: meta.shop_id || undefined,
+        status: 'active',
+        createdAt: authData.user.created_at || new Date().toISOString(),
       };
-      setUserProfiles((prev) => [...prev, found!]);
-    } else if (role && found.role !== role) {
-      found = { ...found, role };
-      setUserProfiles((prev) => prev.map((u) => (u.id === found!.id ? found! : u)));
+
+      if (found.status === 'suspended') {
+        await supabase.auth.signOut().catch(console.warn);
+        return {
+          success: false,
+          message: 'This account has been suspended. Please contact marketplace support.',
+        };
+      }
+
+      if (role && found.role !== role && found.role !== 'admin') {
+        await supabase.auth.signOut().catch(console.warn);
+        return {
+          success: false,
+          message: `This email is registered as a ${found.role}. Please select the ${found.role} tab to sign in.`,
+        };
+      }
+
+      if (!existing) {
+        setUserProfiles((prev) => [found, ...prev]);
+        saveProfileToSupabase(found).catch(console.warn);
+      }
+
+      setUserProfile(found);
+
+      if (found.role === 'admin') {
+        setAdminUser({
+          userId: found.id,
+          email: found.email,
+          name: found.fullName,
+          role: 'admin',
+        });
+      }
+
+      if (found.role === 'customer') {
+        setCustomerUser({
+          id: found.id,
+          name: found.fullName,
+          email: found.email,
+          phone: found.phone,
+          addresses: customerAddresses,
+          wishlist,
+        });
+      }
+
+      addToast(`Signed in via Supabase Auth as ${found.fullName}`, 'success');
+      return { success: true, user: found };
+    } catch (err: any) {
+      return {
+        success: false,
+        message: err?.message || 'Unable to authenticate with Supabase right now.',
+      };
     }
-
-    setUserProfile(found);
-
-    if (found.role === 'admin') {
-      setAdminUser({
-        userId: found.id,
-        email: found.email,
-        name: found.fullName,
-        role: 'admin',
-      });
-    }
-
-    if (found.role === 'customer') {
-      setCustomerUser({
-        id: found.id,
-        name: found.fullName,
-        email: found.email,
-        phone: found.phone,
-        addresses: customerAddresses,
-        wishlist,
-      });
-    }
-
-    addToast(`Logged in successfully as ${found.fullName} (${found.role.toUpperCase()})`, 'success');
-    return { success: true, user: found };
   };
 
   const loginWithDemoRole = (role: UserRole, targetShopId?: string) => {
@@ -1351,6 +1882,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const logoutUser = () => {
     setUserProfile(null);
     setAdminUser(null);
+    supabase.auth.signOut().catch(console.warn);
     addToast('Logged out of your account', 'info');
   };
 
@@ -1367,12 +1899,39 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return { success: false, message: 'An account with this email address already exists. Please log in.' };
     }
 
+    let authUserId: string | null = null;
+    let emailConfirmationRequired = false;
+
+    if (data.password) {
+      const { data: authData, error: authError } = await supabase.auth.signUp({
+        email: cleanEmail,
+        password: data.password,
+        options: {
+          data: {
+            full_name: data.fullName.trim(),
+            phone: data.phone.trim(),
+            role: 'customer',
+          },
+        },
+      });
+
+      if (authError) {
+        return {
+          success: false,
+          message: authError.message || 'Unable to register account with Supabase Auth.',
+        };
+      }
+      authUserId = authData.user?.id || null;
+      emailConfirmationRequired = Boolean(authData.user && !authData.session);
+    }
+
     const newProfile: UserProfile = {
-      id: `cust-${Date.now().toString(36)}`,
+      id: authUserId || `cust-${Date.now().toString(36)}`,
       email: cleanEmail,
       fullName: data.fullName.trim(),
       phone: data.phone.trim(),
       role: 'customer',
+      status: 'active',
       createdAt: new Date().toISOString(),
     };
 
@@ -1387,8 +1946,24 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       wishlist: [],
     });
 
-    addToast(`Account created! Welcome to FashTag, ${newProfile.fullName}!`, 'success');
-    return { success: true, message: 'Account registered successfully.' };
+    const dbRes = await saveProfileToSupabase(newProfile);
+    if (dbRes.success) {
+      addToast(
+        emailConfirmationRequired
+          ? `Account created! Please check ${cleanEmail} to verify your email.`
+          : `Account created & saved to Supabase! Welcome, ${newProfile.fullName}.`,
+        'success'
+      );
+      return {
+        success: true,
+        message: emailConfirmationRequired
+          ? 'Account registered. Check your inbox to confirm your email.'
+          : 'Account registered and synced to Supabase.',
+      };
+    } else {
+      addToast(`Auth account created (${dbRes.error || 'profile sync pending'}).`, 'info');
+      return { success: true, message: 'Account registered via Supabase Auth.' };
+    }
   };
 
   const updateUserProfile = (updates: Partial<UserProfile>) => {
@@ -1404,7 +1979,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           : null
       );
     }
-    addToast('Profile details updated', 'success');
+    saveProfileToSupabase(updated).then(({ success }) => {
+      addToast(success ? 'Profile updated & saved to database' : 'Profile updated locally', 'success');
+    });
   };
 
   // ==========================================
@@ -1426,7 +2003,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       submittedAt: new Date().toISOString(),
     };
 
-    // Create pending shop record
     const pendingShop: Shop = {
       shopId,
       vendorId,
@@ -1439,6 +2015,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       address: data.address,
       city: data.city,
       state: data.state,
+      pincode: data.pincode,
+      gstin: data.gstNumber,
       phone: data.phone,
       whatsappNumber: (data.whatsappNumber || data.whatsapp || data.phone).replace(/\D/g, ''),
       openingHours: data.openingHours || '10:30 AM – 10:30 PM',
@@ -1450,7 +2028,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       createdAt: new Date().toISOString(),
     };
 
-    // Register vendor user account
     const newVendorProfile: UserProfile = {
       id: vendorId,
       email: data.email.toLowerCase().trim(),
@@ -1458,6 +2035,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       phone: data.phone.trim(),
       role: 'vendor',
       shopId,
+      status: 'active',
       createdAt: new Date().toISOString(),
     };
 
@@ -1466,15 +2044,29 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setUserProfiles((prev) => [...prev, newVendorProfile]);
     setUserProfile(newVendorProfile);
 
-    // Sync to Supabase
-    saveVendorApplicationToSupabase(newApp).catch(console.warn);
-    saveShopToSupabase(pendingShop).catch(console.warn);
+    const [appRes, shopRes] = await Promise.all([
+      saveVendorApplicationToSupabase(newApp),
+      saveShopToSupabase(pendingShop),
+      saveProfileToSupabase(newVendorProfile),
+    ]);
 
-    addToast(`Application for "${data.shopName}" submitted! Admin approval is pending.`, 'success');
+    if (appRes.success && shopRes.success) {
+      addToast(`Application for "${data.shopName}" saved to database! Admin approval is pending.`, 'success');
+      return {
+        success: true,
+        applicationId,
+        message: 'Your vendor application was saved to the database for verification.',
+      };
+    }
+
+    addToast(
+      `Application "${data.shopName}" saved locally (cloud sync note: ${appRes.error || shopRes.error || 'table pending'}).`,
+      'info'
+    );
     return {
       success: true,
       applicationId,
-      message: 'Your vendor application has been submitted successfully for verification.',
+      message: 'Application submitted locally for verification.',
     };
   };
 
@@ -1618,7 +2210,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
 
     setProducts((prev) => [newProduct, ...prev]);
-    addToast(`Product "${newProduct.productName}" added to ${shop.shopName}!`, 'success');
+    const dbRes = await saveProductToSupabase(newProduct);
+    addToast(
+      dbRes.success
+        ? `Product "${newProduct.productName}" saved to ${shop.shopName} & database!`
+        : `Product "${newProduct.productName}" saved locally (${dbRes.error || 'cloud sync pending'}).`,
+      dbRes.success ? 'success' : 'info'
+    );
     return { success: true, product: newProduct };
   };
 
@@ -1629,13 +2227,21 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setProducts((prev) =>
       prev.map((p) => (p.productId === productId ? { ...p, ...updates } : p))
     );
-    addToast('Product updated successfully', 'success');
+    const dbRes = await updateProductInSupabase(productId, updates);
+    addToast(
+      dbRes.success ? 'Product updated in database' : 'Product updated locally',
+      dbRes.success ? 'success' : 'info'
+    );
     return { success: true };
   };
 
   const deleteVendorProduct = async (productId: string): Promise<{ success: boolean }> => {
     setProducts((prev) => prev.filter((p) => p.productId !== productId));
-    addToast('Product removed from catalog', 'info');
+    const dbRes = await deleteProductFromSupabase(productId);
+    addToast(
+      dbRes.success ? 'Product deleted from catalog & database' : 'Product removed locally',
+      'info'
+    );
     return { success: true };
   };
 
@@ -1654,10 +2260,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
 
     setEnquiries((prev) => [newEnquiry, ...prev]);
-    saveEnquiryToSupabase(newEnquiry).catch(console.warn);
+    const dbRes = await saveEnquiryToSupabase(newEnquiry);
 
-    addToast(`Your enquiry for "${data.shopName}" has been sent!`, 'success');
-    return { success: true, message: 'Enquiry submitted. The vendor has been notified.' };
+    if (dbRes.success) {
+      addToast(`Your enquiry for "${data.shopName}" was saved & sent to the shop owner.`, 'success');
+      return { success: true, message: 'Enquiry saved to database. The shop owner has been notified.' };
+    }
+
+    addToast(`Enquiry recorded locally (${dbRes.error || 'cloud sync pending'}).`, 'info');
+    return { success: true, message: 'Enquiry saved locally.' };
   };
 
   const updateEnquiryStatus = async (
@@ -1667,8 +2278,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setEnquiries((prev) =>
       prev.map((e) => (e.enquiryId === enquiryId ? { ...e, status } : e))
     );
-    updateEnquiryStatusInSupabase(enquiryId, status).catch(console.warn);
-    addToast(`Enquiry marked as ${status.toUpperCase()}`, 'info');
+    const dbRes = await updateEnquiryStatusInSupabase(enquiryId, status);
+    addToast(
+      dbRes.success
+        ? `Enquiry marked as ${status.toUpperCase()} in database`
+        : `Enquiry marked as ${status.toUpperCase()} locally`,
+      'info'
+    );
   };
 
   // ==========================================
@@ -1682,20 +2298,30 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       id: `offer-${Date.now()}`,
     };
     setOffers((prev) => [newOffer, ...prev]);
-    addToast(`Special Offer "${offerData.title}" created successfully!`, 'success');
+    const dbRes = await saveOfferToSupabase(newOffer);
+    addToast(
+      dbRes.success
+        ? `Offer "${offerData.title}" published & saved to database!`
+        : `Offer "${offerData.title}" saved locally.`,
+      dbRes.success ? 'success' : 'info'
+    );
     return { success: true, offer: newOffer };
   };
 
   const deleteOffer = async (offerId: string): Promise<{ success: boolean }> => {
     setOffers((prev) => prev.filter((o) => o.id !== offerId));
-    addToast('Offer removed successfully', 'info');
+    await deleteOfferFromSupabase(offerId);
+    addToast('Offer removed', 'info');
     return { success: true };
   };
 
   const toggleOfferActive = async (offerId: string): Promise<void> => {
+    const target = offers.find((o) => o.id === offerId);
+    const nextActive = target ? !(target.isActive ?? target.active ?? true) : true;
     setOffers((prev) =>
-      prev.map((o) => (o.id === offerId ? { ...o, isActive: !o.isActive } : o))
+      prev.map((o) => (o.id === offerId ? { ...o, isActive: nextActive, active: nextActive } : o))
     );
+    await updateOfferInSupabase(offerId, nextActive);
   };
 
   // ==========================================
@@ -1713,7 +2339,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     setReviews((prev) => [newReview, ...prev]);
 
-    // Recalculate shop rating & review count
     setShops((prev) =>
       prev.map((s) => {
         if (s.shopId === reviewData.shopId) {
@@ -1734,8 +2359,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       })
     );
 
-    addToast('Thank you! Your review has been posted.', 'success');
-    return { success: true, message: 'Review submitted successfully.' };
+    const dbRes = await saveReviewToSupabase(newReview);
+    addToast(
+      dbRes.success
+        ? 'Thank you! Your review has been published to the database.'
+        : 'Thank you! Your review has been posted locally.',
+      dbRes.success ? 'success' : 'info'
+    );
+    return { success: true, message: 'Review submitted.' };
   };
 
   const moderateReview = async (
@@ -1745,7 +2376,184 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setReviews((prev) =>
       prev.map((r) => (r.id === reviewId ? { ...r, status } : r))
     );
+    await updateReviewInSupabase(reviewId, { status });
     addToast(`Review marked as ${status.toUpperCase()}`, 'info');
+  };
+
+  const updateReview = (reviewId: string, rating: number, comment: string) => {
+    setReviews((prev) =>
+      prev.map((r) => (r.id === reviewId ? { ...r, rating, comment } : r))
+    );
+    updateReviewInSupabase(reviewId, { rating, comment }).then(({ success }) => {
+      addToast(success ? 'Review updated in database' : 'Review updated locally', 'success');
+    });
+  };
+
+  const deleteReview = (reviewId: string) => {
+    setReviews((prev) => prev.filter((r) => r.id !== reviewId));
+    deleteReviewFromSupabase(reviewId).catch(console.warn);
+    addToast('Review deleted', 'info');
+  };
+
+  // ==========================================
+  // FAVORITE SHOPS & RECENTLY VIEWED & ANALYTICS
+  // ==========================================
+  const toggleFavoriteShop = (shopId: string) => {
+    const exists = favoriteShops.includes(shopId);
+    const updated = exists
+      ? favoriteShops.filter((id) => id !== shopId)
+      : [shopId, ...favoriteShops];
+    setFavoriteShops(updated);
+    addToast(exists ? 'Removed shop from favourites' : 'Added shop to favourites', exists ? 'info' : 'success');
+    if (userProfile?.id) {
+      syncFavouriteInSupabase(userProfile.id, 'shop', shopId, exists ? 'remove' : 'add').catch(console.warn);
+    }
+  };
+
+  const isShopFavorited = (shopId: string) => favoriteShops.includes(shopId);
+
+  const recordShopView = useCallback((shopId: string) => {
+    if (!shopId) return;
+    setRecentlyViewedShops((prev) => [shopId, ...prev.filter((id) => id !== shopId)].slice(0, 12));
+    setShops((prev) =>
+      prev.map((s) => (s.shopId === shopId ? { ...s, viewsCount: (s.viewsCount || 0) + 1 } : s))
+    );
+  }, []);
+
+  const recordProductView = useCallback((productId: string) => {
+    if (!productId) return;
+    setRecentlyViewedProducts((prev) => [productId, ...prev.filter((id) => id !== productId)].slice(0, 16));
+    setProducts((prev) =>
+      prev.map((p) => (p.productId === productId ? { ...p, viewsCount: (p.viewsCount || 0) + 1 } : p))
+    );
+  }, []);
+
+  const clearRecentlyViewed = () => {
+    setRecentlyViewedShops([]);
+    setRecentlyViewedProducts([]);
+    addToast('Recently viewed history cleared', 'info');
+  };
+
+  const trackShopWhatsAppClick = useCallback((shopId: string) => {
+    if (!shopId) return;
+    setShops((prev) =>
+      prev.map((s) => (s.shopId === shopId ? { ...s, whatsappClicks: (s.whatsappClicks || 0) + 1 } : s))
+    );
+  }, []);
+
+  const updateProductAvailability = (productId: string, availability: ProductAvailability) => {
+    const target = products.find((p) => p.productId === productId);
+    const nextStock = availability === 'Out of Stock' ? 0 : Math.max(1, target?.stock ?? 1);
+    setProducts((prev) =>
+      prev.map((p) =>
+        p.productId === productId
+          ? {
+              ...p,
+              availability,
+              stock: nextStock,
+            }
+          : p
+      )
+    );
+    updateProductInSupabase(productId, { availability, stock: nextStock }).then(({ success }) => {
+      addToast(
+        success
+          ? `Availability updated to ${availability} in database`
+          : `Product marked as ${availability} locally`,
+        'info'
+      );
+    });
+  };
+
+  // ==========================================
+  // CATEGORIES CRUD
+  // ==========================================
+  const addCategory = (cat: Omit<MarketplaceCategory, 'id' | 'createdAt' | 'slug'> & { slug?: string }) => {
+    const slug = (cat.slug || cat.name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+    const created: MarketplaceCategory = {
+      id: `cat-${Date.now().toString(36)}`,
+      name: cat.name.trim(),
+      slug,
+      description: cat.description.trim(),
+      imageUrl: cat.imageUrl.trim() || 'https://images.unsplash.com/photo-1441986300917-64674bd600d8?auto=format&fit=crop&w=800&q=80',
+      active: cat.active ?? true,
+      createdAt: new Date().toISOString(),
+    };
+    setCategories((prev) => [...prev, created]);
+    saveCategoryToSupabase(created).then(({ success }) => {
+      addToast(
+        success ? `Category "${created.name}" saved to database` : `Category "${created.name}" created locally`,
+        'success'
+      );
+    });
+  };
+
+  const updateCategory = (id: string, updates: Partial<MarketplaceCategory>) => {
+    const current = categories.find((c) => c.id === id);
+    const updated = current ? { ...current, ...updates } : null;
+    setCategories((prev) => prev.map((c) => (c.id === id ? { ...c, ...updates } : c)));
+    if (updated) {
+      saveCategoryToSupabase(updated).catch(console.warn);
+    }
+    addToast('Category updated', 'success');
+  };
+
+  const deleteCategory = (id: string) => {
+    const current = categories.find((c) => c.id === id);
+    setCategories((prev) => prev.filter((c) => c.id !== id));
+    if (current?.slug) {
+      deleteCategoryFromSupabase(current.slug).catch(console.warn);
+    }
+    addToast('Category deleted', 'info');
+  };
+
+  // ==========================================
+  // REPORTS MODERATION
+  // ==========================================
+  const submitReport = (reportData: Omit<MarketplaceReport, 'id' | 'createdAt' | 'status'>) => {
+    const newReport: MarketplaceReport = {
+      ...reportData,
+      id: `REP-${Math.floor(1000 + Math.random() * 9000)}`,
+      status: 'open',
+      createdAt: new Date().toISOString(),
+    };
+    setReports((prev) => [newReport, ...prev]);
+    addToast('Report submitted. Our moderation team will review it shortly.', 'success');
+  };
+
+  const updateReportStatus = (reportId: string, status: MarketplaceReport['status'], adminNote?: string) => {
+    setReports((prev) =>
+      prev.map((r) => (r.id === reportId ? { ...r, status, adminNote: adminNote ?? r.adminNote } : r))
+    );
+    addToast(`Report ${reportId} marked as ${status}`, 'info');
+  };
+
+  // ==========================================
+  // ADMIN USERS & PROFILE SETTINGS
+  // ==========================================
+  const toggleUserAccountStatus = (userId: string) => {
+    setUserProfiles((prev) =>
+      prev.map((u) =>
+        u.id === userId ? { ...u, status: u.status === 'suspended' ? 'active' : 'suspended' } : u
+      )
+    );
+    addToast('User account status updated', 'info');
+  };
+
+  const updateAdminProfile = (updates: { name?: string; email?: string }) => {
+    setAdminUser((prev) =>
+      prev
+        ? { ...prev, name: updates.name ?? prev.name, email: updates.email ?? prev.email }
+        : { userId: 'admin-01', name: updates.name || 'Super Admin', email: updates.email || 'admin@localbiz.in', role: 'admin' }
+    );
+    if (userProfile?.role === 'admin') {
+      updateUserProfile({
+        fullName: updates.name ?? userProfile.fullName,
+        email: updates.email ?? userProfile.email,
+      });
+    } else {
+      addToast('Admin profile updated', 'success');
+    }
   };
 
   return (
@@ -1766,6 +2574,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         toasts,
         appliedCoupon,
         supabaseStatus,
+        isLoadingData,
+        lastSyncError,
         addToCart,
         updateCartQuantity,
         removeFromCart,
@@ -1847,9 +2657,33 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         toggleOfferActive,
         reviews,
         addReview,
+        updateReview,
+        deleteReview,
         moderateReview,
         selectedLocation,
         setSelectedLocation,
+
+        // Extended Marketplace State
+        favoriteShops,
+        toggleFavoriteShop,
+        isShopFavorited,
+        recentlyViewedShops,
+        recentlyViewedProducts,
+        recordShopView,
+        recordProductView,
+        clearRecentlyViewed,
+        trackShopWhatsAppClick,
+        updateProductAvailability,
+        categories,
+        addCategory,
+        updateCategory,
+        deleteCategory,
+        reports,
+        submitReport,
+        updateReportStatus,
+        userProfiles,
+        toggleUserAccountStatus,
+        updateAdminProfile,
       }}
     >
       {children}

@@ -1,16 +1,15 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { 
-  User, 
-  Mail, 
-  Phone, 
-  Lock, 
-  Sparkles, 
-  ShieldCheck, 
-  CheckCircle2, 
-  ArrowRight 
-} from 'lucide-react';
+import { User, Mail, Phone, Lock } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { Input } from '../components/common/Input';
+import { Button } from '../components/common/Button';
+import {
+  validateRequiredText,
+  validateEmail,
+  validatePhone,
+  validatePassword,
+} from '../utils/marketplaceHelpers';
 
 export const CustomerRegisterPage: React.FC = () => {
   const navigate = useNavigate();
@@ -22,27 +21,47 @@ export const CustomerRegisterPage: React.FC = () => {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<{
+    fullName?: string;
+    email?: string;
+    phone?: string;
+    password?: string;
+    confirmPassword?: string;
+  }>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
 
-    if (!fullName.trim() || !email.trim() || !phone.trim() || !password) {
-      setError('Please fill in all required fields.');
+    const nameCheck = validateRequiredText(fullName, 'Full Name', 2);
+    const emailCheck = validateEmail(email);
+    const phoneCheck = validatePhone(phone);
+    const passCheck = validatePassword(password);
+    const confirmCheck = validatePassword(password, confirmPassword);
+
+    const nextErrors = {
+      fullName: nameCheck.error,
+      email: emailCheck.error,
+      phone: phoneCheck.error,
+      password: passCheck.error,
+      confirmPassword:
+        passCheck.valid && !confirmCheck.valid ? confirmCheck.error : undefined,
+    };
+
+    if (
+      nextErrors.fullName ||
+      nextErrors.email ||
+      nextErrors.phone ||
+      nextErrors.password ||
+      nextErrors.confirmPassword
+    ) {
+      setFieldErrors(nextErrors);
+      setError('Please fix the highlighted fields before continuing.');
       return;
     }
 
-    if (password !== confirmPassword) {
-      setError('Passwords do not match. Please re-enter.');
-      return;
-    }
-
-    if (password.length < 6) {
-      setError('Password must be at least 6 characters long.');
-      return;
-    }
-
+    setFieldErrors({});
     setIsSubmitting(true);
     const res = await registerCustomer({
       fullName: fullName.trim(),
@@ -60,130 +79,118 @@ export const CustomerRegisterPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#0b0c10] text-[#f5f2eb] flex flex-col justify-center py-16 px-4 sm:px-6 lg:px-8">
+    <div className="min-h-screen bg-obsidian-950 text-ivory-100 flex flex-col justify-center py-14 px-4 sm:px-6 lg:px-8">
       <div className="sm:mx-auto sm:w-full sm:max-w-md text-center">
-        <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#1c1f2e] border border-[#d4af37]/40 text-[#d4af37] text-xs font-semibold tracking-widest uppercase mb-4">
-          <Sparkles className="w-3.5 h-3.5" />
-          <span>FashTag Customer Account</span>
-        </div>
-
-        <h1 className="font-heading text-3xl font-bold tracking-tight text-[#fdfbf7]">
-          Create Customer Profile
+        <p className="text-[11px] uppercase tracking-[0.25em] text-gold-400 font-semibold mb-2">
+          LocalBiz Customer Membership
+        </p>
+        <h1 className="font-heading text-3xl font-bold tracking-tight text-ivory-50">
+          Create Customer Account
         </h1>
-        <p className="mt-2 text-xs text-[#9a9486]">
-          Track your orders, schedule boutique fitting appointments, and save your favourite styles.
+        <p className="mt-2 text-xs text-ivory-300/75">
+          Save neighbourhood shops, track orders, manage store visits, and share verified reviews.
         </p>
       </div>
 
       <div className="mt-8 sm:mx-auto sm:w-full sm:max-w-md">
-        <div className="bg-[#121422] border border-[#23273c] rounded-3xl p-6 sm:p-8 shadow-2xl space-y-6">
+        <div className="bg-obsidian-900 border border-ivory-100/10 rounded-sm p-6 sm:p-8 shadow-2xl space-y-6">
           {error && (
-            <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-800 text-rose-300 text-xs">
+            <div className="p-3 rounded-sm bg-red-950/60 border border-red-500/40 text-red-300 text-xs">
               {error}
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <label className="block text-xs font-semibold text-[#cfc7b8] mb-1">
-                Full Name *
-              </label>
-              <div className="relative">
-                <User className="w-4 h-4 text-[#8a8475] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  required
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  placeholder="e.g. Rahul Sharma"
-                  className="w-full pl-10 pr-4 py-2.5 bg-[#171a28] border border-[#2b2f42] rounded-xl text-xs text-[#f5f2eb] placeholder-[#7d776c] focus:outline-none focus:border-[#d4af37]"
-                />
-              </div>
-            </div>
+          <form onSubmit={handleSubmit} noValidate className="space-y-4">
+            <Input
+              label="Full Name *"
+              type="text"
+              required
+              leftIcon={<User className="w-4 h-4" />}
+              value={fullName}
+              error={fieldErrors.fullName}
+              onChange={(e) => {
+                setFullName(e.target.value);
+                if (fieldErrors.fullName) setFieldErrors((p) => ({ ...p, fullName: undefined }));
+              }}
+              placeholder="e.g. Rahul Sharma"
+            />
 
-            <div>
-              <label className="block text-xs font-semibold text-[#cfc7b8] mb-1">
-                Email Address *
-              </label>
-              <div className="relative">
-                <Mail className="w-4 h-4 text-[#8a8475] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="e.g. rahul@example.com"
-                  className="w-full pl-10 pr-4 py-2.5 bg-[#171a28] border border-[#2b2f42] rounded-xl text-xs text-[#f5f2eb] placeholder-[#7d776c] focus:outline-none focus:border-[#d4af37]"
-                />
-              </div>
-            </div>
+            <Input
+              label="Email Address *"
+              type="email"
+              required
+              leftIcon={<Mail className="w-4 h-4" />}
+              value={email}
+              error={fieldErrors.email}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                if (fieldErrors.email) setFieldErrors((p) => ({ ...p, email: undefined }));
+              }}
+              placeholder="e.g. rahul@example.com"
+            />
 
-            <div>
-              <label className="block text-xs font-semibold text-[#cfc7b8] mb-1">
-                Mobile Number *
-              </label>
-              <div className="relative">
-                <Phone className="w-4 h-4 text-[#8a8475] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="tel"
-                  required
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder="e.g. +91 98450 12345"
-                  className="w-full pl-10 pr-4 py-2.5 bg-[#171a28] border border-[#2b2f42] rounded-xl text-xs text-[#f5f2eb] placeholder-[#7d776c] focus:outline-none focus:border-[#d4af37]"
-                />
-              </div>
-            </div>
+            <Input
+              label="Mobile Number *"
+              type="tel"
+              required
+              leftIcon={<Phone className="w-4 h-4" />}
+              value={phone}
+              error={fieldErrors.phone}
+              onChange={(e) => {
+                setPhone(e.target.value);
+                if (fieldErrors.phone) setFieldErrors((p) => ({ ...p, phone: undefined }));
+              }}
+              placeholder="e.g. +91 98450 12345"
+            />
 
-            <div>
-              <label className="block text-xs font-semibold text-[#cfc7b8] mb-1">
-                Password *
-              </label>
-              <div className="relative">
-                <Lock className="w-4 h-4 text-[#8a8475] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="password"
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="At least 6 characters"
-                  className="w-full pl-10 pr-4 py-2.5 bg-[#171a28] border border-[#2b2f42] rounded-xl text-xs text-[#f5f2eb] placeholder-[#7d776c] focus:outline-none focus:border-[#d4af37]"
-                />
-              </div>
-            </div>
+            <Input
+              label="Password *"
+              type="password"
+              required
+              leftIcon={<Lock className="w-4 h-4" />}
+              value={password}
+              error={fieldErrors.password}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                if (fieldErrors.password) setFieldErrors((p) => ({ ...p, password: undefined }));
+              }}
+              placeholder="At least 6 characters"
+            />
 
-            <div>
-              <label className="block text-xs font-semibold text-[#cfc7b8] mb-1">
-                Confirm Password *
-              </label>
-              <div className="relative">
-                <Lock className="w-4 h-4 text-[#8a8475] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="password"
-                  required
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Re-enter password"
-                  className="w-full pl-10 pr-4 py-2.5 bg-[#171a28] border border-[#2b2f42] rounded-xl text-xs text-[#f5f2eb] placeholder-[#7d776c] focus:outline-none focus:border-[#d4af37]"
-                />
-              </div>
-            </div>
+            <Input
+              label="Confirm Password *"
+              type="password"
+              required
+              leftIcon={<Lock className="w-4 h-4" />}
+              value={confirmPassword}
+              error={fieldErrors.confirmPassword}
+              onChange={(e) => {
+                setConfirmPassword(e.target.value);
+                if (fieldErrors.confirmPassword) {
+                  setFieldErrors((p) => ({ ...p, confirmPassword: undefined }));
+                }
+              }}
+              placeholder="Re-enter password"
+            />
 
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-[#d4af37] via-[#e5c567] to-[#ba932a] text-black font-bold text-xs uppercase tracking-wider hover:opacity-95 disabled:opacity-50 transition-all shadow-lg mt-2"
-            >
-              {isSubmitting ? 'Creating Profile...' : 'Complete Customer Registration'}
-            </button>
+            <Button type="submit" variant="primary" isLoading={isSubmitting} className="w-full mt-2">
+              {isSubmitting ? 'Creating Account...' : 'Complete Registration'}
+            </Button>
           </form>
 
-          {/* Login Link */}
-          <div className="pt-4 border-t border-[#1f2233] text-center text-xs text-[#9a9486]">
-            Already have an account?{' '}
-            <Link to="/login" className="text-[#d4af37] font-semibold hover:underline">
-              Sign In
-            </Link>
+          <div className="pt-4 border-t border-ivory-100/10 text-center text-xs text-ivory-300/75 space-y-1.5">
+            <div>
+              Already have an account?{' '}
+              <Link to="/login" className="text-gold-400 font-semibold hover:underline">
+                Sign In
+              </Link>
+            </div>
+            <div>
+              Looking to list a local store?{' '}
+              <Link to="/vendor/register" className="text-gold-400 font-semibold hover:underline">
+                Shop Owner Registration
+              </Link>
+            </div>
           </div>
         </div>
       </div>

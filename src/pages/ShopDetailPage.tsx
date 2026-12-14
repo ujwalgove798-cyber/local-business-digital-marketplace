@@ -1,78 +1,126 @@
-import React, { useState, useMemo } from 'react';
-import { useParams, Link } from 'react-router-dom';
-import { 
-  Store, 
-  MapPin, 
-  Clock, 
-  Star, 
-  Phone, 
-  MessageCircle, 
-  Search, 
-  Calendar, 
-  Sparkles, 
-  CheckCircle2, 
+import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { useParams, Link, useNavigate } from 'react-router-dom';
+import {
+  Store,
+  MapPin,
+  Clock,
+  Phone,
+  MessageCircle,
+  Search,
+  Calendar,
+  CheckCircle2,
   ArrowLeft,
   ShoppingBag,
-  ExternalLink,
-  ShieldCheck,
   Send,
-  BadgePercent,
+  Tag,
   MessageSquarePlus,
-  ThumbsUp
+  Heart,
+  Flag,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { ProductCard } from '../components/product/ProductCard';
+import { ImageWithFallback } from '../components/common/ImageWithFallback';
+import { StarRating } from '../components/common/StarRating';
+import { StatusBadge } from '../components/common/StatusBadge';
+import { EmptyState } from '../components/common/EmptyState';
+import { Modal } from '../components/common/Modal';
+import { Button } from '../components/common/Button';
+import { Input, Textarea } from '../components/common/Input';
+import { ReportModal } from '../components/marketplace/ReportModal';
+import {
+  buildWhatsAppUrl,
+  buildShopWhatsAppMessage,
+  validateRequiredText,
+  validatePhone,
+  validateEmail,
+} from '../utils/marketplaceHelpers';
 
 export const ShopDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
-  const { getShopById, products, submitEnquiry, offers, reviews, addReview, userProfile } = useStore();
+  const navigate = useNavigate();
+  const {
+    getShopById,
+    products,
+    submitEnquiry,
+    offers,
+    reviews,
+    addReview,
+    userProfile,
+    isShopFavorited,
+    toggleFavoriteShop,
+    recordShopView,
+    trackShopWhatsAppClick,
+  } = useStore();
+
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('All');
-  
-  // In-store enquiry modal state
+  const [sortBy, setSortBy] = useState<'featured' | 'price-asc' | 'price-desc' | 'rating'>('featured');
+
   const [isEnquiryModalOpen, setIsEnquiryModalOpen] = useState(false);
   const [enquiryForm, setEnquiryForm] = useState({
-    customerName: '',
-    customerPhone: '',
-    customerEmail: '',
+    customerName: userProfile?.fullName || '',
+    customerPhone: userProfile?.phone || '',
+    customerEmail: userProfile?.email || '',
     message: '',
   });
+  const [enquiryErrors, setEnquiryErrors] = useState<{
+    customerName?: string;
+    customerPhone?: string;
+    customerEmail?: string;
+    message?: string;
+  }>({});
   const [isSubmittingEnquiry, setIsSubmittingEnquiry] = useState(false);
 
-  // Review submission state
   const [isReviewModalOpen, setIsReviewModalOpen] = useState(false);
   const [reviewForm, setReviewForm] = useState({
     rating: 5,
     customerName: userProfile?.fullName || userProfile?.name || '',
     comment: '',
   });
+  const [reviewErrors, setReviewErrors] = useState<{
+    customerName?: string;
+    comment?: string;
+  }>({});
   const [isSubmittingReview, setIsSubmittingReview] = useState(false);
+  const [isReportModalOpen, setIsReportModalOpen] = useState(false);
 
-  const shop = useMemo(() => {
-    return getShopById(id || '');
-  }, [id, getShopById]);
+  const shop = useMemo(() => getShopById(id || ''), [id, getShopById]);
+  const trackedRef = useRef<string | null>(null);
 
-  // Shop's specific products
+  useEffect(() => {
+    if (shop && trackedRef.current !== shop.shopId) {
+      trackedRef.current = shop.shopId;
+      recordShopView(shop.shopId);
+    }
+  }, [shop, recordShopView]);
+
   const shopProducts = useMemo(() => {
     if (!shop) return [];
-    return products.filter((p) => p.shopId === shop.shopId);
+    return products.filter((p) => p.shopId === shop.shopId && p.active !== false);
   }, [shop, products]);
 
-  // Filtered products within this shop
   const filteredProducts = useMemo(() => {
-    return shopProducts.filter((product) => {
-      const matchesSearch = 
-        product.productName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        product.description.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        (product.tags && product.tags.some(t => t.toLowerCase().includes(searchQuery.toLowerCase())));
+    return shopProducts
+      .filter((product) => {
+        const q = searchQuery.trim().toLowerCase();
+        const matchesSearch =
+          !q ||
+          product.productName.toLowerCase().includes(q) ||
+          product.description.toLowerCase().includes(q) ||
+          (product.tags && product.tags.some((t) => t.toLowerCase().includes(q)));
 
-      const matchesCat = 
-        selectedCategory === 'All' || 
-        product.category === selectedCategory;
+        const matchesCat =
+          selectedCategory === 'All' || product.category === selectedCategory;
 
-      return matchesSearch && matchesCat;
-    });
-  }, [shopProducts, searchQuery, selectedCategory]);
+        return matchesSearch && matchesCat;
+      })
+      .sort((a, b) => {
+        if (sortBy === 'price-asc') return a.price - b.price;
+        if (sortBy === 'price-desc') return b.price - a.price;
+        if (sortBy === 'rating') return (b.rating || 0) - (a.rating || 0);
+        return (b.featured ? 1 : 0) - (a.featured ? 1 : 0);
+      });
+  }, [shopProducts, searchQuery, selectedCategory, sortBy]);
 
   const shopCategories = useMemo(() => {
     const set = new Set<string>();
@@ -80,13 +128,13 @@ export const ShopDetailPage: React.FC = () => {
     return ['All', ...Array.from(set)];
   }, [shopProducts]);
 
-  // Shop specific offers
   const shopOffers = useMemo(() => {
     if (!shop) return [];
-    return offers.filter((o) => (o.shopId === shop.shopId || !o.shopId) && o.isActive !== false);
+    return offers.filter(
+      (o) => (o.shopId === shop.shopId || !o.shopId) && o.active !== false && o.isActive !== false
+    );
   }, [shop, offers]);
 
-  // Shop specific reviews
   const shopReviews = useMemo(() => {
     if (!shop) return [];
     return reviews.filter((r) => r.shopId === shop.shopId && r.status === 'approved');
@@ -94,35 +142,46 @@ export const ShopDetailPage: React.FC = () => {
 
   if (!shop) {
     return (
-      <div className="min-h-[70vh] flex flex-col items-center justify-center px-4 bg-[#0b0c10] text-[#f5f2eb]">
-        <Store className="w-16 h-16 text-[#9a9486] mb-4 opacity-50" />
-        <h2 className="text-2xl font-heading font-bold text-[#f8f5ee]">Shop Not Found</h2>
-        <p className="text-sm text-[#9a9486] mt-2 max-w-md text-center">
-          The requested store could not be found or may currently be pending admin verification.
-        </p>
-        <Link
-          to="/shops"
-          className="mt-6 inline-flex items-center gap-2 px-6 py-2.5 rounded-full bg-[#d4af37] text-black font-semibold text-xs tracking-wider uppercase"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          <span>Back to Marketplace Shops</span>
-        </Link>
+      <div className="max-w-4xl mx-auto px-4 py-20">
+        <EmptyState
+          icon={<Store className="w-6 h-6" />}
+          title="Shop Not Found"
+          description="The requested storefront could not be found or is currently awaiting verification."
+          actionLabel="Back to Local Shops"
+          onAction={() => navigate('/shops')}
+        />
       </div>
     );
   }
 
-  const cleanWhatsApp = (shop.whatsappNumber || '919739841266').replace(/\D/g, '');
-  const generalWhatsAppUrl = `https://wa.me/${cleanWhatsApp}?text=${encodeURIComponent(
-    `Hello ${shop.shopName}, I found your storefront on the Local Business Digital Marketplace. I would like to inquire about your products and store availability.`
-  )}`;
+  const favorited = isShopFavorited(shop.shopId);
+  const generalWhatsAppUrl = buildWhatsAppUrl(
+    shop.whatsappNumber || shop.whatsapp || shop.phone,
+    buildShopWhatsAppMessage(shop.shopName)
+  );
 
   const handleEnquirySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!enquiryForm.customerName.trim() || !enquiryForm.customerPhone.trim() || !enquiryForm.message.trim()) {
+    const nameCheck = validateRequiredText(enquiryForm.customerName, 'Your Full Name', 2);
+    const phoneCheck = validatePhone(enquiryForm.customerPhone);
+    const emailCheck = enquiryForm.customerEmail.trim()
+      ? validateEmail(enquiryForm.customerEmail)
+      : { valid: true };
+    const msgCheck = validateRequiredText(enquiryForm.message, 'Message', 5);
+
+    if (!nameCheck.valid || !phoneCheck.valid || !emailCheck.valid || !msgCheck.valid) {
+      setEnquiryErrors({
+        customerName: nameCheck.error,
+        customerPhone: phoneCheck.error,
+        customerEmail: emailCheck.error,
+        message: msgCheck.error,
+      });
       return;
     }
+
+    setEnquiryErrors({});
     setIsSubmittingEnquiry(true);
-    await submitEnquiry({
+    const res = await submitEnquiry({
       shopId: shop.shopId,
       shopName: shop.shopName,
       customerName: enquiryForm.customerName.trim(),
@@ -132,241 +191,290 @@ export const ShopDetailPage: React.FC = () => {
       channel: 'website_form',
     });
     setIsSubmittingEnquiry(false);
-    setIsEnquiryModalOpen(false);
-    setEnquiryForm({ customerName: '', customerPhone: '', customerEmail: '', message: '' });
+    if (res.success) {
+      setIsEnquiryModalOpen(false);
+      setEnquiryForm((prev) => ({ ...prev, message: '' }));
+    }
   };
 
   const handleReviewSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!reviewForm.customerName.trim() || !reviewForm.comment.trim()) {
+    const nameCheck = validateRequiredText(reviewForm.customerName, 'Your Name', 2);
+    const commentCheck = validateRequiredText(reviewForm.comment, 'Review Comment', 8);
+
+    if (!nameCheck.valid || !commentCheck.valid) {
+      setReviewErrors({
+        customerName: nameCheck.error,
+        comment: commentCheck.error,
+      });
       return;
     }
+
+    setReviewErrors({});
     setIsSubmittingReview(true);
-    await addReview({
+    const res = await addReview({
       shopId: shop.shopId,
       shopName: shop.shopName,
+      customerId: userProfile?.id,
       customerName: reviewForm.customerName.trim(),
       rating: reviewForm.rating,
       comment: reviewForm.comment.trim(),
       verifiedPurchase: true,
+      isDemo: false,
     });
     setIsSubmittingReview(false);
-    setIsReviewModalOpen(false);
-    setReviewForm({ rating: 5, customerName: userProfile?.fullName || userProfile?.name || '', comment: '' });
+    if (res.success) {
+      setIsReviewModalOpen(false);
+      setReviewForm({
+        rating: 5,
+        customerName: userProfile?.fullName || userProfile?.name || '',
+        comment: '',
+      });
+    }
   };
 
   return (
-    <div className="min-h-screen bg-[#0b0c10] text-[#f5f2eb] pb-24">
-      {/* Top Breadcrumb & Back button */}
-      <div className="bg-[#10121d] border-b border-[#212436] py-3 px-4 sm:px-6 lg:px-8">
-        <div className="max-w-7xl mx-auto flex items-center justify-between">
+    <div className="min-h-screen bg-[#0b0c10] text-ivory-100 pb-20">
+      {/* Breadcrumb Bar */}
+      <div className="bg-obsidian-950 border-b border-ivory-100/10 py-3 px-4 sm:px-6 lg:px-8">
+        <div className="max-w-7xl mx-auto flex items-center justify-between text-xs">
           <Link
             to="/shops"
-            className="inline-flex items-center gap-2 text-xs font-semibold text-[#cfc7b8] hover:text-[#d4af37] transition-colors"
+            className="inline-flex items-center gap-1.5 text-ivory-300 hover:text-gold-400 transition-colors"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span>All Local Shops</span>
+            <span>Back to Local Shops</span>
           </Link>
-          <span className="text-xs text-[#8a8475] hidden sm:inline">
-            Verified Partner • Zero Platform Fees
-          </span>
+
+          <button
+            type="button"
+            onClick={() => setIsReportModalOpen(true)}
+            className="inline-flex items-center gap-1.5 text-ivory-300/70 hover:text-red-400 transition-colors cursor-pointer"
+          >
+            <Flag className="w-3.5 h-3.5" />
+            <span>Report Shop</span>
+          </button>
         </div>
       </div>
 
-      {/* Hero Storefront Banner */}
-      <div className="relative h-64 sm:h-80 md:h-96 w-full overflow-hidden bg-[#161825]">
-        <img
-          src={shop.bannerUrl || 'https://images.unsplash.com/photo-1441986300917-64674bd600d8?auto=format&fit=crop&w=1600&q=80'}
+      {/* Cover Banner */}
+      <div className="relative h-56 sm:h-72 md:h-80 w-full overflow-hidden bg-obsidian-950">
+        <ImageWithFallback
+          src={shop.coverImageUrl || shop.bannerUrl}
           alt={shop.shopName}
-          className="w-full h-full object-cover filter brightness-[0.6] contrast-[1.05]"
+          fallbackType="shop"
+          className="w-full h-full object-cover brightness-[0.65]"
         />
-        <div className="absolute inset-0 bg-gradient-to-t from-[#0b0c10] via-transparent to-black/40" />
+        <div className="absolute inset-0 bg-gradient-to-t from-[#0b0c10] via-transparent to-black/30" />
       </div>
 
-      {/* Shop Identity Header Card */}
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 -mt-20 relative z-10">
-        <div className="bg-[#131522]/95 backdrop-blur-md border border-[#2b3046] rounded-3xl p-6 sm:p-8 shadow-2xl">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
-            <div className="flex items-start gap-4 sm:gap-6">
-              {/* Logo / Avatar */}
-              <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl overflow-hidden border-2 border-[#d4af37] shrink-0 bg-[#1e2236] shadow-xl">
-                <img
-                  src={shop.logoUrl || 'https://images.unsplash.com/photo-1544816155-12df9643f363?auto=format&fit=crop&w=300&q=80'}
+      {/* Storefront Header Card */}
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 -mt-16 relative z-10">
+        <div className="bg-obsidian-900 border border-ivory-100/15 rounded-sm p-6 sm:p-8 shadow-2xl">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+            <div className="flex items-start gap-4 sm:gap-5">
+              <div className="w-20 h-20 rounded-sm overflow-hidden border border-gold-400/50 shrink-0 bg-obsidian-950">
+                <ImageWithFallback
+                  src={shop.logoUrl}
                   alt={shop.shopName}
+                  fallbackType="shop"
                   className="w-full h-full object-cover"
                 />
               </div>
 
-              <div>
-                <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-                  <h1 className="font-heading text-2xl sm:text-3xl font-bold text-[#fdfbf7]">
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h1 className="font-heading text-2xl sm:text-3xl font-bold text-ivory-50">
                     {shop.shopName}
                   </h1>
-                  {shop.verified && (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#d4af37]/20 border border-[#d4af37]/40 text-[#d4af37] text-xs font-semibold">
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>Verified Shop</span>
+                  {shop.verified && <StatusBadge label="Verified" tone="success" />}
+                </div>
+
+                <p className="text-xs uppercase tracking-[0.16em] text-gold-400">
+                  {shop.category}
+                </p>
+
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-ivory-300/80">
+                  <span className="inline-flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 text-gold-400 shrink-0" />
+                    <span>
+                      {shop.address}, {shop.city}
+                      {shop.pincode ? ` (${shop.pincode})` : ''}
                     </span>
+                  </span>
+                  {shop.reviewCount > 0 && (
+                    <StarRating
+                      rating={shop.rating}
+                      showNumeric
+                      reviewCount={shop.reviewCount}
+                    />
                   )}
-                  <span className="px-2.5 py-0.5 rounded-full bg-[#1e2236] text-[11px] text-[#9a9486] border border-[#2d3248]">
-                    {shop.category || 'Local Retail'}
-                  </span>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-4 text-xs text-[#9a9486] mt-2">
-                  <span className="flex items-center gap-1.5">
-                    <MapPin className="w-3.5 h-3.5 text-[#d4af37]" />
-                    <span>{shop.address}, {shop.city} {shop.pincode ? `(${shop.pincode})` : ''}</span>
-                  </span>
-                  <span>•</span>
-                  <span className="flex items-center gap-1 text-amber-300 font-bold">
-                    <Star className="w-3.5 h-3.5 fill-amber-300" />
-                    <span>{shop.rating.toFixed(1)}</span>
-                    <span className="text-gray-400 font-normal">({shop.reviewCount} customer ratings)</span>
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-2 text-xs text-[#b8b1a3] mt-2">
-                  <Clock className="w-3.5 h-3.5 text-[#d4af37]" />
-                  <span>Hours: {shop.openingHours || '10:00 AM – 9:30 PM'}</span>
-                </div>
+                <p className="inline-flex items-center gap-1.5 text-xs text-ivory-300/75">
+                  <Clock className="w-3.5 h-3.5 text-gold-400 shrink-0" />
+                  <span>{shop.openingHours || '10:00 AM – 9:30 PM'}</span>
+                </p>
               </div>
             </div>
 
-            {/* Contact CTAs */}
-            <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
+            {/* Action Controls */}
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
               <a
                 href={generalWhatsAppUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="flex-1 md:flex-initial inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs tracking-wider uppercase shadow-lg transition-all"
+                onClick={() => trackShopWhatsAppClick(shop.shopId)}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-sm bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold uppercase tracking-wider transition-colors"
               >
-                <MessageCircle className="w-4 h-4 fill-current" />
-                <span>Chat on WhatsApp</span>
+                <MessageCircle className="w-4 h-4" />
+                <span>WhatsApp</span>
               </a>
 
-              <button
+              <Button
+                variant="secondary"
+                size="sm"
+                leftIcon={<Send className="w-3.5 h-3.5" />}
                 onClick={() => setIsEnquiryModalOpen(true)}
-                className="flex-1 md:flex-initial inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-[#1c1f30] hover:bg-[#252a42] text-[#f5f2eb] hover:text-[#d4af37] border border-[#2e334a] font-semibold text-xs tracking-wider transition-all"
               >
-                <Send className="w-4 h-4" />
-                <span>Send Enquiry</span>
-              </button>
+                Enquire
+              </Button>
 
               <a
                 href={`tel:${shop.phone.replace(/\s+/g, '')}`}
-                className="p-3 rounded-xl bg-[#1c1f30] hover:bg-[#252a42] text-[#d4af37] border border-[#2e334a] transition-all"
+                className="p-2.5 rounded-sm bg-obsidian-950 border border-ivory-100/15 hover:border-gold-400/50 text-gold-400 transition-colors"
                 title={`Call ${shop.shopName}`}
+                aria-label="Call Shop"
               >
                 <Phone className="w-4 h-4" />
               </a>
 
+              <button
+                type="button"
+                onClick={() => toggleFavoriteShop(shop.shopId)}
+                className={`p-2.5 rounded-sm border transition-colors cursor-pointer ${
+                  favorited
+                    ? 'bg-red-500 border-red-400 text-white'
+                    : 'bg-obsidian-950 border-ivory-100/15 text-ivory-200 hover:text-red-400 hover:border-red-400/40'
+                }`}
+                title={favorited ? 'Remove from favourite shops' : 'Save to favourite shops'}
+                aria-label="Toggle favourite shop"
+              >
+                <Heart className={`w-4 h-4 ${favorited ? 'fill-current' : ''}`} />
+              </button>
+
               {shop.shopId === 'shop-fashtag-btm' && (
                 <Link
                   to="/book"
-                  className="flex-1 md:flex-initial inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-gradient-to-r from-[#d4af37] to-[#ba932a] text-black font-bold text-xs tracking-wider uppercase transition-all shadow-md"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-sm bg-gold-500 hover:bg-gold-400 text-obsidian-950 font-semibold text-xs uppercase tracking-wider transition-colors"
                 >
-                  <Calendar className="w-4 h-4" />
-                  <span>Book In-Store Slot</span>
+                  <Calendar className="w-3.5 h-3.5" />
+                  <span>Book Visit</span>
                 </Link>
               )}
             </div>
           </div>
 
-          {/* Shop Story / Bio */}
-          <div className="mt-6 pt-6 border-t border-[#1e2236] text-sm text-[#c7bfb0] leading-relaxed max-w-4xl">
+          <p className="mt-6 pt-5 border-t border-ivory-100/10 text-sm text-ivory-300/85 leading-relaxed max-w-4xl">
             {shop.description}
-          </div>
+          </p>
         </div>
       </div>
 
-      {/* Active Shop Offers Banner */}
+      {/* Active Offers */}
       {shopOffers.length > 0 && (
         <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-8">
-          <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-[#1d1f30] to-[#161825] border border-[#d4af37]/40 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-[#d4af37]/20 border border-[#d4af37]/50 flex items-center justify-center text-[#d4af37] shrink-0">
-                <BadgePercent className="w-5 h-5" />
-              </div>
+          <div className="p-5 rounded-sm bg-obsidian-900 border border-gold-400/30 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <Tag className="w-5 h-5 text-gold-400 shrink-0 mt-0.5" />
               <div>
-                <span className="text-[10px] font-bold uppercase tracking-wider text-[#d4af37]">Active Special Offer</span>
-                <h4 className="text-sm font-bold text-[#f8f5ee]">{shopOffers[0].title} — {shopOffers[0].discountValue}</h4>
-                <p className="text-xs text-[#a29b8c]">{shopOffers[0].description}</p>
+                <p className="text-[10px] uppercase tracking-wider text-gold-400 font-semibold">
+                  Active Store Offer · {shopOffers[0].discountText || shopOffers[0].discountValue || 'Promotion'}
+                </p>
+                <h2 className="text-sm font-semibold text-ivory-50 mt-0.5">{shopOffers[0].title}</h2>
+                <p className="text-xs text-ivory-300/75 mt-0.5">{shopOffers[0].description}</p>
               </div>
             </div>
-            <div className="text-xs font-mono text-[#d4af37] bg-[#0f111c] px-3 py-1.5 rounded-lg border border-[#2d3248]">
-              CODE: {shopOffers[0].promoCode || 'IN-STORE'}
-            </div>
+            {(shopOffers[0].code || shopOffers[0].promoCode) && (
+              <span className="font-mono text-xs text-gold-400 bg-obsidian-950 border border-ivory-100/15 px-3 py-1.5 rounded-sm shrink-0">
+                Code: {shopOffers[0].code || shopOffers[0].promoCode}
+              </span>
+            )}
           </div>
         </section>
       )}
 
-      {/* Shop Products Section */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-10">
-        {/* Header and Controls */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[#212436] pb-6">
+      {/* Shop Catalog */}
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-10 space-y-6">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-5 border-b border-ivory-100/10">
           <div>
-            <h2 className="text-xl font-heading font-bold text-[#fdfbf7] flex items-center gap-2">
-              <ShoppingBag className="w-5 h-5 text-[#d4af37]" />
-              <span>Available Products ({filteredProducts.length})</span>
+            <h2 className="text-xl font-heading font-bold text-ivory-50 flex items-center gap-2">
+              <ShoppingBag className="w-5 h-5 text-gold-400" />
+              <span>Store Catalog ({filteredProducts.length})</span>
             </h2>
-            <p className="text-xs text-[#9a9486] mt-1">
-              Browse products, check stock availability, or chat with {shop.shopName} on WhatsApp.
+            <p className="text-xs text-ivory-300/70 mt-1">
+              Check real-time availability or contact {shop.shopName} directly.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            {/* Search inside shop */}
             <div className="relative">
-              <Search className="w-4 h-4 text-[#8a8475] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-4 h-4 text-gold-400/70 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search products in this shop..."
-                className="bg-[#131522] border border-[#2b2f44] text-xs text-[#f5f2eb] placeholder-[#8a8475] pl-9 pr-4 py-2 rounded-xl focus:outline-none focus:border-[#d4af37] w-64"
+                placeholder="Search in this store..."
+                className="bg-obsidian-900 border border-ivory-100/15 focus:border-gold-400 text-xs text-ivory-50 pl-9 pr-4 py-2 rounded-sm outline-none w-52 sm:w-60"
               />
             </div>
 
-            {/* Category Filter Pills */}
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 max-w-full">
-              {shopCategories.map((cat) => (
-                <button
-                  key={cat}
-                  onClick={() => setSelectedCategory(cat)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-all ${
-                    selectedCategory === cat
-                      ? 'bg-[#d4af37] text-black font-semibold'
-                      : 'bg-[#151726] text-[#b8b0a1] hover:bg-[#1f2235]'
-                  }`}
-                >
-                  {cat}
-                </button>
-              ))}
-            </div>
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+              aria-label="Sort store products"
+              className="bg-obsidian-900 border border-ivory-100/15 focus:border-gold-400 rounded-sm px-3 py-2 text-xs text-ivory-100 outline-none cursor-pointer"
+            >
+              <option value="featured" className="bg-obsidian-950">Featured</option>
+              <option value="price-asc" className="bg-obsidian-950">Price: Low to High</option>
+              <option value="price-desc" className="bg-obsidian-950">Price: High to Low</option>
+              <option value="rating" className="bg-obsidian-950">Top Rated</option>
+            </select>
+
+            {shopCategories.length > 2 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto">
+                {shopCategories.map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setSelectedCategory(cat)}
+                    className={`px-3 py-1.5 rounded-sm text-xs border transition-colors cursor-pointer ${
+                      selectedCategory === cat
+                        ? 'bg-gold-500 text-obsidian-950 border-gold-400 font-semibold'
+                        : 'bg-obsidian-900 text-ivory-200 border-ivory-100/10 hover:border-gold-400/40'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </div>
 
-        {/* Product Cards */}
         {filteredProducts.length === 0 ? (
-          <div className="text-center py-16 px-4 bg-[#121420] rounded-3xl border border-[#212436] mt-8">
-            <ShoppingBag className="w-12 h-12 text-[#9a9486] mx-auto mb-3 opacity-50" />
-            <h3 className="text-base font-semibold text-[#f8f5ee]">No items found matching your filter</h3>
-            <p className="text-xs text-[#9a9486] mt-1">
-              Clear your search or contact the shop owner directly via WhatsApp for custom requirements.
-            </p>
-            <a
-              href={generalWhatsAppUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="mt-4 inline-flex items-center gap-2 px-5 py-2 rounded-full bg-emerald-600 text-white text-xs font-semibold"
-            >
-              <MessageCircle className="w-4 h-4 fill-current" />
-              <span>Ask Shop Owner on WhatsApp</span>
-            </a>
-          </div>
+          <EmptyState
+            icon={<ShoppingBag className="w-5 h-5" />}
+            title="No Matching Store Items"
+            description="Try clearing your search filter or message the store owner directly to enquire about custom stock."
+            actionLabel="Reset Store Filter"
+            onAction={() => {
+              setSearchQuery('');
+              setSelectedCategory('All');
+            }}
+          />
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 mt-8">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
             {filteredProducts.map((product) => (
               <ProductCard key={product.productId} product={product} />
             ))}
@@ -374,66 +482,66 @@ export const ShopDetailPage: React.FC = () => {
         )}
       </section>
 
-      {/* Customer Reviews & Feedback Section */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-16 pt-10 border-t border-[#1e2336]">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8">
+      {/* Customer Reviews */}
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-14 pt-10 border-t border-ivory-100/10 space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h3 className="text-xl font-heading font-bold text-[#f8f5ee] flex items-center gap-2">
-              <Star className="w-5 h-5 text-amber-400 fill-current" />
-              <span>Customer Reviews & Ratings ({shopReviews.length})</span>
-            </h3>
-            <p className="text-xs text-[#9a9486] mt-1">
-              Real feedback from neighbourhood shoppers who purchased from {shop.shopName}.
+            <h2 className="text-xl font-heading font-bold text-ivory-50">
+              Customer Reviews ({shopReviews.length})
+            </h2>
+            <p className="text-xs text-ivory-300/70 mt-1">
+              Community ratings and verified storefront experiences.
             </p>
           </div>
 
-          <button
+          <Button
+            variant="outline"
+            size="sm"
+            leftIcon={<MessageSquarePlus className="w-4 h-4" />}
             onClick={() => setIsReviewModalOpen(true)}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#1c1f30] hover:bg-[#252b42] text-[#d4af37] border border-[#2e3550] text-xs font-semibold transition-colors"
           >
-            <MessageSquarePlus className="w-4 h-4" />
-            <span>Write a Review</span>
-          </button>
+            Write a Review
+          </Button>
         </div>
 
         {shopReviews.length === 0 ? (
-          <div className="p-8 rounded-2xl bg-[#121420] border border-[#212436] text-center">
-            <p className="text-xs text-[#9a9486]">No reviews posted for this store yet. Be the first to review!</p>
-            <button
-              onClick={() => setIsReviewModalOpen(true)}
-              className="mt-3 text-xs text-[#d4af37] font-semibold underline"
-            >
-              Share your shopping experience
-            </button>
-          </div>
+          <EmptyState
+            title="No Reviews Yet"
+            description={`Be the first customer to review ${shop.shopName}.`}
+            actionLabel="Write a Review"
+            onAction={() => setIsReviewModalOpen(true)}
+          />
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
             {shopReviews.map((rev) => (
               <div
                 key={rev.id}
-                className="p-5 rounded-2xl bg-[#121420] border border-[#212436] space-y-3"
+                className="p-5 rounded-sm bg-obsidian-900 border border-ivory-100/10 flex flex-col justify-between gap-3"
               >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1 text-amber-400">
-                    {Array.from({ length: 5 }).map((_, i) => (
-                      <Star
-                        key={i}
-                        className={`w-3.5 h-3.5 ${i < rev.rating ? 'fill-current' : 'text-[#353a50]'}`}
-                      />
-                    ))}
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <StarRating rating={rev.rating} />
+                    <span className="text-[11px] text-ivory-300/55 tabular-nums">
+                      {new Date(rev.createdAt).toLocaleDateString()}
+                    </span>
                   </div>
-                  <span className="text-[10px] text-[#787265]">
-                    {new Date(rev.createdAt).toLocaleDateString()}
-                  </span>
+                  <p className="text-xs text-ivory-200/85 leading-relaxed">
+                    "{rev.comment}"
+                  </p>
                 </div>
-                <p className="text-xs text-[#cfc8ba] italic leading-relaxed">
-                  "{rev.comment}"
-                </p>
-                <div className="pt-2 border-t border-[#1d2133] flex items-center justify-between text-xs">
-                  <span className="font-semibold text-[#f8f5ee]">{rev.customerName}</span>
-                  {rev.verifiedPurchase && (
-                    <span className="text-[10px] text-emerald-400 font-medium">Verified Customer</span>
-                  )}
+
+                <div className="pt-3 border-t border-ivory-100/10 flex items-center justify-between text-xs">
+                  <span className="font-semibold text-ivory-50">{rev.customerName}</span>
+                  <span className="text-[10px] uppercase tracking-wider text-ivory-300/60 flex items-center gap-1">
+                    {rev.isDemo ? (
+                      'Sample Review'
+                    ) : (
+                      <>
+                        <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                        <span>Customer Review</span>
+                      </>
+                    )}
+                  </span>
                 </div>
               </div>
             ))}
@@ -441,181 +549,154 @@ export const ShopDetailPage: React.FC = () => {
         )}
       </section>
 
-      {/* Write Review Modal */}
-      {isReviewModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="bg-[#141624] border border-[#2f344a] rounded-3xl max-w-md w-full p-6 shadow-2xl relative">
-            <h3 className="font-heading text-lg font-bold text-[#fdfbf7]">
-              Review {shop.shopName}
-            </h3>
-            <p className="text-xs text-[#9a9486] mt-1">
-              Your rating helps other customers discover verified local businesses.
-            </p>
-
-            <form onSubmit={handleReviewSubmit} className="mt-5 space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-[#cfc7b8] mb-1">
-                  Overall Rating *
-                </label>
-                <div className="flex items-center gap-2">
-                  {[1, 2, 3, 4, 5].map((star) => (
-                    <button
-                      key={star}
-                      type="button"
-                      onClick={() => setReviewForm({ ...reviewForm, rating: star })}
-                      className="p-1 focus:outline-none"
-                    >
-                      <Star
-                        className={`w-6 h-6 ${
-                          star <= reviewForm.rating
-                            ? 'text-amber-400 fill-current'
-                            : 'text-[#3a3f55]'
-                        }`}
-                      />
-                    </button>
-                  ))}
-                  <span className="text-xs font-bold text-amber-400 ml-2">
-                    {reviewForm.rating} / 5 Stars
-                  </span>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-[#cfc7b8] mb-1">
-                  Your Name *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={reviewForm.customerName}
-                  onChange={(e) => setReviewForm({ ...reviewForm, customerName: e.target.value })}
-                  placeholder="e.g. Rahul Sharma"
-                  className="w-full px-4 py-2.5 bg-[#1b1e30] border border-[#2d3248] rounded-xl text-xs text-[#f5f2eb] focus:outline-none focus:border-[#d4af37]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-[#cfc7b8] mb-1">
-                  Your Review / Experience *
-                </label>
-                <textarea
-                  rows={3}
-                  required
-                  value={reviewForm.comment}
-                  onChange={(e) => setReviewForm({ ...reviewForm, comment: e.target.value })}
-                  placeholder="Tell us about product quality, pricing, store cleanliness, or staff service..."
-                  className="w-full px-4 py-2.5 bg-[#1b1e30] border border-[#2d3248] rounded-xl text-xs text-[#f5f2eb] focus:outline-none focus:border-[#d4af37] resize-none"
-                />
-              </div>
-
-              <div className="pt-2 flex items-center justify-end gap-3">
-                <button
-                  type="button"
-                  onClick={() => setIsReviewModalOpen(false)}
-                  className="px-4 py-2 text-xs font-semibold text-[#9a9486] hover:text-white"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSubmittingReview}
-                  className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-[#d4af37] to-[#ba932a] text-black font-bold text-xs tracking-wider uppercase hover:opacity-95 disabled:opacity-50"
-                >
-                  {isSubmittingReview ? 'Submitting...' : 'Post Review'}
-                </button>
-              </div>
-            </form>
+      {/* Review Modal */}
+      <Modal
+        isOpen={isReviewModalOpen}
+        onClose={() => setIsReviewModalOpen(false)}
+        title={`Review ${shop.shopName}`}
+        subtitle="Share honest feedback about product quality, pricing, and service."
+      >
+        <form onSubmit={handleReviewSubmit} noValidate className="space-y-4">
+          <div className="space-y-1.5">
+            <label className="block text-[11px] uppercase tracking-[0.18em] text-ivory-300 font-medium">
+              Rating
+            </label>
+            <div className="flex items-center gap-3">
+              <StarRating
+                rating={reviewForm.rating}
+                size="md"
+                interactive
+                onChange={(r) => setReviewForm({ ...reviewForm, rating: r })}
+              />
+              <span className="text-xs font-semibold text-gold-400 tabular-nums">
+                {reviewForm.rating} / 5
+              </span>
+            </div>
           </div>
-        </div>
-      )}
 
-      {/* In-Store Enquiry Modal */}
-      {isEnquiryModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="bg-[#141624] border border-[#2f344a] rounded-3xl max-w-lg w-full p-6 sm:p-8 shadow-2xl relative">
-            <h3 className="font-heading text-xl font-bold text-[#fdfbf7]">
-              Send Enquiry to {shop.shopName}
-            </h3>
-            <p className="text-xs text-[#9a9486] mt-1">
-              The shop owner will receive your enquiry directly on their dashboard and contact you via phone or WhatsApp.
-            </p>
+          <Input
+            label="Your Name *"
+            required
+            value={reviewForm.customerName}
+            error={reviewErrors.customerName}
+            onChange={(e) => {
+              setReviewForm({ ...reviewForm, customerName: e.target.value });
+              if (reviewErrors.customerName) {
+                setReviewErrors((p) => ({ ...p, customerName: undefined }));
+              }
+            }}
+            placeholder="e.g. Rahul Sharma"
+          />
 
-            <form onSubmit={handleEnquirySubmit} className="mt-6 space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-[#cfc7b8] mb-1">
-                  Your Full Name *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={enquiryForm.customerName}
-                  onChange={(e) => setEnquiryForm({ ...enquiryForm, customerName: e.target.value })}
-                  placeholder="e.g. Rahul Sharma"
-                  className="w-full px-4 py-2.5 bg-[#1b1e30] border border-[#2d3248] rounded-xl text-xs text-[#f5f2eb] focus:outline-none focus:border-[#d4af37]"
-                />
-              </div>
+          <Textarea
+            label="Your Experience *"
+            rows={3}
+            required
+            value={reviewForm.comment}
+            error={reviewErrors.comment}
+            onChange={(e) => {
+              setReviewForm({ ...reviewForm, comment: e.target.value });
+              if (reviewErrors.comment) {
+                setReviewErrors((p) => ({ ...p, comment: undefined }));
+              }
+            }}
+            placeholder="Describe quality, availability, and customer service..."
+          />
 
-              <div>
-                <label className="block text-xs font-semibold text-[#cfc7b8] mb-1">
-                  Mobile / WhatsApp Number *
-                </label>
-                <input
-                  type="tel"
-                  required
-                  value={enquiryForm.customerPhone}
-                  onChange={(e) => setEnquiryForm({ ...enquiryForm, customerPhone: e.target.value })}
-                  placeholder="e.g. +91 98450 12345"
-                  className="w-full px-4 py-2.5 bg-[#1b1e30] border border-[#2d3248] rounded-xl text-xs text-[#f5f2eb] focus:outline-none focus:border-[#d4af37]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-[#cfc7b8] mb-1">
-                  Email Address (Optional)
-                </label>
-                <input
-                  type="email"
-                  value={enquiryForm.customerEmail}
-                  onChange={(e) => setEnquiryForm({ ...enquiryForm, customerEmail: e.target.value })}
-                  placeholder="e.g. rahul@example.com"
-                  className="w-full px-4 py-2.5 bg-[#1b1e30] border border-[#2d3248] rounded-xl text-xs text-[#f5f2eb] focus:outline-none focus:border-[#d4af37]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-[#cfc7b8] mb-1">
-                  Your Message or Requirements *
-                </label>
-                <textarea
-                  rows={3}
-                  required
-                  value={enquiryForm.message}
-                  onChange={(e) => setEnquiryForm({ ...enquiryForm, message: e.target.value })}
-                  placeholder="e.g. I want to inquire about availability and custom fitting..."
-                  className="w-full px-4 py-2.5 bg-[#1b1e30] border border-[#2d3248] rounded-xl text-xs text-[#f5f2eb] focus:outline-none focus:border-[#d4af37] resize-none"
-                />
-              </div>
-
-              <div className="pt-2 flex items-center justify-end gap-3">
-                <button
-                  type="button"
-                  onClick={() => setIsEnquiryModalOpen(false)}
-                  className="px-4 py-2 text-xs font-semibold text-[#9a9486] hover:text-white"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSubmittingEnquiry}
-                  className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-[#d4af37] to-[#ba932a] text-black font-bold text-xs tracking-wider uppercase hover:opacity-95 disabled:opacity-50"
-                >
-                  {isSubmittingEnquiry ? 'Sending...' : 'Submit Enquiry'}
-                </button>
-              </div>
-            </form>
+          <div className="flex justify-end gap-3 pt-4 border-t border-ivory-100/10">
+            <Button variant="ghost" size="sm" onClick={() => setIsReviewModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" size="sm" isLoading={isSubmittingReview}>
+              {isSubmittingReview ? 'Submitting...' : 'Post Review'}
+            </Button>
           </div>
-        </div>
-      )}
+        </form>
+      </Modal>
+
+      {/* Enquiry Modal */}
+      <Modal
+        isOpen={isEnquiryModalOpen}
+        onClose={() => setIsEnquiryModalOpen(false)}
+        title={`Enquire with ${shop.shopName}`}
+        subtitle="Your message goes directly to the shop owner's dashboard."
+      >
+        <form onSubmit={handleEnquirySubmit} noValidate className="space-y-4">
+          <Input
+            label="Your Full Name *"
+            required
+            value={enquiryForm.customerName}
+            error={enquiryErrors.customerName}
+            onChange={(e) => {
+              setEnquiryForm({ ...enquiryForm, customerName: e.target.value });
+              if (enquiryErrors.customerName) {
+                setEnquiryErrors((p) => ({ ...p, customerName: undefined }));
+              }
+            }}
+            placeholder="e.g. Rahul Sharma"
+          />
+          <Input
+            label="Phone / WhatsApp Number *"
+            type="tel"
+            required
+            value={enquiryForm.customerPhone}
+            error={enquiryErrors.customerPhone}
+            onChange={(e) => {
+              setEnquiryForm({ ...enquiryForm, customerPhone: e.target.value });
+              if (enquiryErrors.customerPhone) {
+                setEnquiryErrors((p) => ({ ...p, customerPhone: undefined }));
+              }
+            }}
+            placeholder="+91 98450 12345"
+          />
+          <Input
+            label="Email (Optional)"
+            type="email"
+            value={enquiryForm.customerEmail}
+            error={enquiryErrors.customerEmail}
+            onChange={(e) => {
+              setEnquiryForm({ ...enquiryForm, customerEmail: e.target.value });
+              if (enquiryErrors.customerEmail) {
+                setEnquiryErrors((p) => ({ ...p, customerEmail: undefined }));
+              }
+            }}
+            placeholder="rahul@example.com"
+          />
+          <Textarea
+            label="Message or Requirements *"
+            rows={3}
+            required
+            value={enquiryForm.message}
+            error={enquiryErrors.message}
+            onChange={(e) => {
+              setEnquiryForm({ ...enquiryForm, message: e.target.value });
+              if (enquiryErrors.message) {
+                setEnquiryErrors((p) => ({ ...p, message: undefined }));
+              }
+            }}
+            placeholder="Ask about availability, bulk pricing, or store pickup..."
+          />
+
+          <div className="flex justify-end gap-3 pt-4 border-t border-ivory-100/10">
+            <Button variant="ghost" size="sm" onClick={() => setIsEnquiryModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" size="sm" isLoading={isSubmittingEnquiry}>
+              {isSubmittingEnquiry ? 'Sending...' : 'Send Enquiry'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      <ReportModal
+        isOpen={isReportModalOpen}
+        onClose={() => setIsReportModalOpen(false)}
+        targetType="shop"
+        targetId={shop.shopId}
+        targetName={shop.shopName}
+        shopId={shop.shopId}
+        shopName={shop.shopName}
+      />
     </div>
   );
 };

@@ -14,7 +14,15 @@ export type ProductCategory =
   | "Shirts & Jeans"
   | "Casual Wear"
   | "Party Wear"
-  | "Fashion Accessories";
+  | "Fashion Accessories"
+  | "Groceries & Essentials"
+  | "Electronics & Mobiles"
+  | "Bakery & Sweets"
+  | "Jewelry & Ornaments"
+  | "Home & Living"
+  | "Health & Wellness";
+
+export type ProductAvailability = 'Available' | 'Out of Stock' | 'Temporarily Unavailable';
 
 export type ProductSize = 'XS' | 'S' | 'M' | 'L' | 'XL' | 'XXL' | 'Free Size';
 
@@ -43,7 +51,7 @@ export interface Appointment {
 export interface Product {
   productId: string;
   productName: string;
-  category: ProductCategory;
+  category: ProductCategory | string;
   description: string;
   imageUrl: string;
   images?: string[];
@@ -53,6 +61,7 @@ export interface Product {
   sizes: ProductSize[];
   colors: ProductColor[];
   stock: number;
+  availability?: ProductAvailability;
   active: boolean;
   featured?: boolean;
   tags?: string[];
@@ -62,6 +71,7 @@ export interface Product {
   subCategory?: string;
   rating?: number;
   reviewCount?: number;
+  viewsCount?: number;
   shopId?: string;
   shopName?: string;
   vendorId?: string;
@@ -79,6 +89,7 @@ export interface UserProfile {
   role: UserRole;
   avatarUrl?: string;
   shopId?: string;
+  status?: 'active' | 'suspended';
   createdAt: string;
 }
 
@@ -100,6 +111,8 @@ export interface Shop {
   city: string;
   state?: string;
   pincode?: string;
+  latitude?: number;
+  longitude?: number;
   phone: string;
   email?: string;
   whatsappNumber?: string;
@@ -109,6 +122,8 @@ export interface Shop {
   panNumber?: string;
   rating: number;
   reviewCount: number;
+  viewsCount?: number;
+  whatsappClicks?: number;
   status: ShopStatus;
   featured?: boolean;
   verified?: boolean;
@@ -326,6 +341,8 @@ export interface MarketplaceReview {
   id: string;
   shopId: string;
   shopName: string;
+  productId?: string;
+  productName?: string;
   customerId?: string;
   customerName: string;
   rating: number; // 1 to 5
@@ -333,6 +350,7 @@ export interface MarketplaceReview {
   createdAt: string;
   status: 'approved' | 'pending' | 'flagged';
   verifiedPurchase?: boolean;
+  isDemo?: boolean;
 }
 
 export interface MarketplaceOffer {
@@ -350,4 +368,30 @@ export interface MarketplaceOffer {
   isActive?: boolean;
   code?: string;
   promoCode?: string;
+}
+
+export interface MarketplaceCategory {
+  id: string;
+  name: string;
+  slug: string;
+  description: string;
+  imageUrl: string;
+  active: boolean;
+  createdAt: string;
+}
+
+export interface MarketplaceReport {
+  id: string;
+  targetType: 'shop' | 'product';
+  targetId: string;
+  targetName: string;
+  shopId?: string;
+  shopName?: string;
+  reporterName: string;
+  reporterEmail?: string;
+  reason: string;
+  details: string;
+  status: 'open' | 'reviewed' | 'resolved' | 'dismissed';
+  createdAt: string;
+  adminNote?: string;
 }
